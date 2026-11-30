@@ -38,21 +38,6 @@ export interface LocalSelectionContext {
   readonly exportTarget?: LocalSelection;
 }
 
-export interface NativeDialogSelection {
-  readonly authorizedRoot: string;
-  readonly selectedPath: string;
-}
-
-export interface NativeDialogOptions {
-  readonly kind: LocalSelectionKind;
-  readonly multiple: false;
-  readonly extensions: readonly string[];
-}
-
-export type NativeDialogAdapter = (
-  options: NativeDialogOptions,
-) => Promise<NativeDialogSelection | null>;
-
 interface LocalSelectionResponse {
   readonly schemaVersion: number;
   readonly outcome: "selected" | "cancelled";
@@ -95,12 +80,6 @@ export function readProjectSnapshot(
   });
 }
 
-const LOCAL_SELECTION_EXTENSIONS = Object.freeze({
-  svg: ["svg"],
-  wav: ["wav"],
-  export_target: [],
-} satisfies Record<LocalSelectionKind, readonly string[]>);
-
 function contextKey(kind: LocalSelectionKind): keyof LocalSelectionContext {
   if (kind === "export_target") return "exportTarget";
   return kind;
@@ -139,21 +118,12 @@ function assertSelectionResponse(
 export async function selectOneLocalFile(
   kind: LocalSelectionKind,
   currentContext: LocalSelectionContext,
-  openNativeDialog: NativeDialogAdapter,
   invoke: ProjectInvoker = defaultInvoker,
 ): Promise<LocalSelectionContext> {
-  const dialogSelection = await openNativeDialog({
-    kind,
-    multiple: false,
-    extensions: LOCAL_SELECTION_EXTENSIONS[kind],
-  });
-  if (dialogSelection === null) return currentContext;
-
   const response = await invoke<LocalSelectionResponse>("register_local_selection", {
     request: {
       schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
       kind,
-      dialogSelection,
     },
   });
   const selection = assertSelectionResponse(response, kind);

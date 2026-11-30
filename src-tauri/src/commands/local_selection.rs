@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-
-use crate::security::path_policy::{CanonicalPathPolicy, PathPolicyError, PathScope};
+use tauri_plugin_dialog::DialogExt;
 
 pub const LOCAL_SELECTION_SCHEMA_VERSION: u16 = 1;
 
@@ -29,20 +28,10 @@ impl LocalSelectionKind {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct NativeDialogSelection {
-    pub authorized_root: String,
-    pub selected_path: String,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalSelectionRequest {
     pub schema_version: u16,
     pub kind: LocalSelectionKind,
-    /// `None` is the only cancellation representation. A path is accepted only
-    /// together with the directory visibly authorized by the native dialog.
-    pub dialog_selection: Option<NativeDialogSelection>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -122,19 +111,66 @@ impl LocalSelectionRegistry {
         let selection = selections.get(handle)?;
         (selection.kind == kind).then(|| selection.path.clone())
     }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.selections.lock().expect("registry lock").len()
+    }
 }
 
-fn path_error_reason(error: &PathPolicyError) -> &'static str {
-    match error {
-        PathPolicyError::NonAbsolutePath => "non_absolute_path",
-        PathPolicyError::ForeignPlatformPath => "foreign_platform_path",
-        PathPolicyError::Traversal => "traversal",
-        PathPolicyError::RootUnavailable => "authorization_root_unavailable",
-        PathPolicyError::RootIsNotDirectory => "authorization_root_not_directory",
-        PathPolicyError::CandidateUnavailable => "selection_unavailable",
-        PathPolicyError::MissingFileName => "missing_file_name",
-        PathPolicyError::OutsideApprovedRoot => "not_visibly_authorized",
-        PathPolicyError::SymlinkEscape => "symlink_escape",
+pub trait TrustedDialogBoundary: Send + Sync {
+    fn pick_one(&self, kind: LocalSelectionKind) -> Result<Option<PathBuf>, LocalSelectionError>;
+}
+
+struct NativeTrustedDialogBoundary {
+    app: tauri::AppHandle,
+}
+
+impl TrustedDialogBoundary for NativeTrustedDialogBoundary {
+    fn pick_one(&self, kind: LocalSelectionKind) -> Result<Option<PathBuf>, LocalSelectionError> {
+        let selected = match kind {
+            LocalSelectionKind::Svg => self
+                .app
+                .dialog()
+                .file()
+                .set_title("Select SVG artwork")
+                .add_filter("SVG artwork", &["svg"])
+                .blocking_pick_file(),
+            LocalSelectionKind::Wav => self
+                .app
+                .dialog()
+                .file()
+                .set_title("Select WAV audio")
+                .add_filter("WAV audio", &["wav"])
+                .blocking_pick_file(),
+            LocalSelectionKind::ExportTarget => self
+                .app
+                .dialog()
+                .file()
+                .set_title("Select export target")
+                .blocking_save_file(),
+        };
+
+        selected
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| LocalSelectionError::InvalidAuthorization {
+                        reason: "native_dialog_path_unavailable",
+                    })
+            })
+            .transpose()
+    }
+}
+
+pub struct TrustedDialogState {
+    boundary: Arc<dyn TrustedDialogBoundary>,
+}
+
+impl TrustedDialogState {
+    pub fn native(app: tauri::AppHandle) -> Self {
+        Self {
+            boundary: Arc::new(NativeTrustedDialogBoundary { app }),
+        }
     }
 }
 
@@ -161,8 +197,65 @@ fn validate_extension(path: &Path, kind: LocalSelectionKind) -> Result<(), Local
     }
 }
 
+fn reject_untrusted_path_shape(path: &Path) -> Result<(), LocalSelectionError> {
+    if !path.is_absolute() {
+        return Err(LocalSelectionError::PathRejected {
+            reason: "non_absolute_path",
+        });
+    }
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(LocalSelectionError::PathRejected {
+            reason: "traversal",
+        });
+    }
+    Ok(())
+}
+
+fn authorize_existing_selection(path: &Path) -> Result<PathBuf, LocalSelectionError> {
+    reject_untrusted_path_shape(path)?;
+    let link_metadata =
+        fs::symlink_metadata(path).map_err(|_| LocalSelectionError::PathRejected {
+            reason: "selection_unavailable",
+        })?;
+    if link_metadata.file_type().is_symlink() {
+        return Err(LocalSelectionError::PathRejected {
+            reason: "symlink_escape",
+        });
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| LocalSelectionError::PathRejected {
+            reason: "selection_unavailable",
+        })?;
+    if !canonical.is_file() {
+        return Err(LocalSelectionError::NotAFile);
+    }
+    Ok(canonical)
+}
+
+fn authorize_export_target(path: &Path) -> Result<PathBuf, LocalSelectionError> {
+    reject_untrusted_path_shape(path)?;
+    let parent = path.parent().ok_or(LocalSelectionError::PathRejected {
+        reason: "missing_parent",
+    })?;
+    let canonical_parent =
+        parent
+            .canonicalize()
+            .map_err(|_| LocalSelectionError::PathRejected {
+                reason: "selection_unavailable",
+            })?;
+    let name = path.file_name().ok_or(LocalSelectionError::PathRejected {
+        reason: "missing_file_name",
+    })?;
+    Ok(canonical_parent.join(name))
+}
+
 fn authorize_local_selection(
     registry: &LocalSelectionRegistry,
+    dialog: &dyn TrustedDialogBoundary,
     request: LocalSelectionRequest,
 ) -> Result<LocalSelectionResponse, LocalSelectionError> {
     if request.schema_version != LOCAL_SELECTION_SCHEMA_VERSION {
@@ -172,37 +265,18 @@ fn authorize_local_selection(
         });
     }
 
-    let Some(dialog_selection) = request.dialog_selection else {
+    let Some(selected_path) = dialog.pick_one(request.kind)? else {
         return Ok(LocalSelectionResponse {
             schema_version: LOCAL_SELECTION_SCHEMA_VERSION,
             outcome: LocalSelectionOutcome::Cancelled,
             selection: None,
         });
     };
-    if dialog_selection.authorized_root.is_empty() || dialog_selection.selected_path.is_empty() {
-        return Err(LocalSelectionError::InvalidAuthorization {
-            reason: "native_dialog_authorization_required",
-        });
-    }
-
-    let root = PathBuf::from(dialog_selection.authorized_root);
-    let selected = PathBuf::from(dialog_selection.selected_path);
-    let policy = CanonicalPathPolicy::new(&root, &root, &root).map_err(|error| {
-        LocalSelectionError::InvalidAuthorization {
-            reason: path_error_reason(&error),
-        }
-    })?;
     let approved = match request.kind {
-        LocalSelectionKind::Svg | LocalSelectionKind::Wav => policy
-            .authorize_existing(PathScope::Project, &selected)
-            .map_err(|error| LocalSelectionError::PathRejected {
-                reason: path_error_reason(&error),
-            })?,
-        LocalSelectionKind::ExportTarget => policy
-            .authorize_new_file(PathScope::Export, &selected)
-            .map_err(|error| LocalSelectionError::PathRejected {
-                reason: path_error_reason(&error),
-            })?,
+        LocalSelectionKind::Svg | LocalSelectionKind::Wav => {
+            authorize_existing_selection(&selected_path)?
+        }
+        LocalSelectionKind::ExportTarget => authorize_export_target(&selected_path)?,
     };
     validate_extension(&approved, request.kind)?;
 
@@ -210,9 +284,6 @@ fn authorize_local_selection(
         LocalSelectionKind::Svg | LocalSelectionKind::Wav => {
             let metadata =
                 fs::metadata(&approved).map_err(|_| LocalSelectionError::MetadataUnavailable)?;
-            if !metadata.is_file() {
-                return Err(LocalSelectionError::NotAFile);
-            }
             (file_name(&approved)?, metadata.len())
         }
         LocalSelectionKind::ExportTarget => (file_name(&approved)?, 0),
@@ -244,20 +315,51 @@ fn file_name(path: &Path) -> Result<String, LocalSelectionError> {
 }
 
 #[tauri::command]
-pub fn register_local_selection(
+pub async fn register_local_selection(
     registry: tauri::State<'_, LocalSelectionRegistry>,
+    dialog: tauri::State<'_, TrustedDialogState>,
     request: LocalSelectionRequest,
 ) -> Result<LocalSelectionResponse, LocalSelectionError> {
-    authorize_local_selection(&registry, request)
+    authorize_local_selection(&registry, dialog.boundary.as_ref(), request)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    use serde_json::json;
 
     use super::*;
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct StubTrustedDialog {
+        selected: Option<PathBuf>,
+        calls: AtomicUsize,
+    }
+
+    impl StubTrustedDialog {
+        fn returning(selected: Option<PathBuf>) -> Self {
+            Self {
+                selected,
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::Relaxed)
+        }
+    }
+
+    impl TrustedDialogBoundary for StubTrustedDialog {
+        fn pick_one(
+            &self,
+            _kind: LocalSelectionKind,
+        ) -> Result<Option<PathBuf>, LocalSelectionError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(self.selected.clone())
+        }
+    }
 
     struct Fixture {
         base: PathBuf,
@@ -289,14 +391,10 @@ mod tests {
             }
         }
 
-        fn request(&self, kind: LocalSelectionKind, selected: PathBuf) -> LocalSelectionRequest {
+        fn request(kind: LocalSelectionKind) -> LocalSelectionRequest {
             LocalSelectionRequest {
                 schema_version: 1,
                 kind,
-                dialog_selection: Some(NativeDialogSelection {
-                    authorized_root: self.selected_root.to_string_lossy().into_owned(),
-                    selected_path: selected.to_string_lossy().into_owned(),
-                }),
             }
         }
     }
@@ -308,19 +406,19 @@ mod tests {
     }
 
     #[test]
-    fn registers_metadata_and_keeps_the_path_behind_an_opaque_handle() {
+    fn trusted_dialog_registers_one_svg_and_keeps_its_path_behind_an_opaque_handle() {
         let fixture = Fixture::create();
         let registry = LocalSelectionRegistry::default();
+        let dialog = StubTrustedDialog::returning(Some(fixture.selected_root.join("mask.svg")));
         let response = authorize_local_selection(
             &registry,
-            fixture.request(
-                LocalSelectionKind::Svg,
-                fixture.selected_root.join("mask.svg"),
-            ),
+            &dialog,
+            Fixture::request(LocalSelectionKind::Svg),
         )
         .expect("selected SVG must be accepted");
         let selection = response.selection.expect("selection must be present");
 
+        assert_eq!(dialog.calls(), 1);
         assert_eq!(selection.name, "mask.svg");
         assert_eq!(selection.size, 13);
         assert!(!selection.handle.contains("mask.svg"));
@@ -342,72 +440,77 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_returns_no_selection_and_does_not_change_the_registry() {
+    fn cancellation_opens_once_and_does_not_change_the_registry() {
         let registry = LocalSelectionRegistry::default();
+        let dialog = StubTrustedDialog::returning(None);
         let response = authorize_local_selection(
             &registry,
-            LocalSelectionRequest {
-                schema_version: 1,
-                kind: LocalSelectionKind::Wav,
-                dialog_selection: None,
-            },
+            &dialog,
+            Fixture::request(LocalSelectionKind::Wav),
         )
         .expect("cancellation must be successful");
 
+        assert_eq!(dialog.calls(), 1);
         assert_eq!(response.outcome, LocalSelectionOutcome::Cancelled);
         assert_eq!(response.selection, None);
-        assert!(
-            registry
-                .selections
-                .lock()
-                .expect("registry lock")
-                .is_empty()
-        );
+        assert_eq!(registry.len(), 0);
     }
 
     #[test]
-    fn rejects_traversal_outside_and_wrong_file_types_with_defined_errors() {
+    fn forged_webview_paths_fail_deserialization_without_registry_mutation() {
+        let registry = LocalSelectionRegistry::default();
+        for forged in [
+            json!({"schemaVersion": 1, "kind": "svg", "selectedPath": "/tmp/private.svg"}),
+            json!({"schemaVersion": 1, "kind": "wav", "authorizedRoot": "/tmp"}),
+            json!({
+                "schemaVersion": 1,
+                "kind": "svg",
+                "dialogSelection": {
+                    "authorizedRoot": "/tmp",
+                    "selectedPath": "/tmp/private.svg"
+                }
+            }),
+        ] {
+            assert!(serde_json::from_value::<LocalSelectionRequest>(forged).is_err());
+        }
+        assert_eq!(registry.len(), 0);
+    }
+
+    #[test]
+    fn injected_boundary_rejects_traversal_and_wrong_file_types_with_defined_errors() {
         let fixture = Fixture::create();
         let registry = LocalSelectionRegistry::default();
         let traversal = fixture
             .selected_root
             .join("nested/../../outside/private.svg");
+        let traversal_dialog = StubTrustedDialog::returning(Some(traversal));
         assert_eq!(
             authorize_local_selection(
                 &registry,
-                fixture.request(LocalSelectionKind::Svg, traversal)
+                &traversal_dialog,
+                Fixture::request(LocalSelectionKind::Svg),
             ),
             Err(LocalSelectionError::PathRejected {
                 reason: "traversal"
             })
         );
+
+        let wrong_type =
+            StubTrustedDialog::returning(Some(fixture.selected_root.join("sound.wav")));
         assert_eq!(
             authorize_local_selection(
                 &registry,
-                fixture.request(
-                    LocalSelectionKind::Svg,
-                    fixture.outside_root.join("private.svg")
-                )
-            ),
-            Err(LocalSelectionError::PathRejected {
-                reason: "not_visibly_authorized"
-            })
-        );
-        assert_eq!(
-            authorize_local_selection(
-                &registry,
-                fixture.request(
-                    LocalSelectionKind::Svg,
-                    fixture.selected_root.join("sound.wav")
-                )
+                &wrong_type,
+                Fixture::request(LocalSelectionKind::Svg),
             ),
             Err(LocalSelectionError::WrongFileType { expected: "svg" })
         );
+        assert_eq!(registry.len(), 0);
     }
 
     #[cfg(unix)]
     #[test]
-    fn rejects_a_symlink_escape_with_a_defined_error() {
+    fn injected_boundary_rejects_a_symlink_escape_with_a_defined_error() {
         use std::os::unix::fs::symlink;
 
         let fixture = Fixture::create();
@@ -415,12 +518,18 @@ mod tests {
         let escape = fixture.selected_root.join("escape.svg");
         symlink(fixture.outside_root.join("private.svg"), &escape)
             .expect("synthetic symlink must be created");
+        let dialog = StubTrustedDialog::returning(Some(escape));
 
         assert_eq!(
-            authorize_local_selection(&registry, fixture.request(LocalSelectionKind::Svg, escape)),
+            authorize_local_selection(
+                &registry,
+                &dialog,
+                Fixture::request(LocalSelectionKind::Svg),
+            ),
             Err(LocalSelectionError::PathRejected {
                 reason: "symlink_escape"
             })
         );
+        assert_eq!(registry.len(), 0);
     }
 }

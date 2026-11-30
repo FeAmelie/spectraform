@@ -29,6 +29,26 @@ summary {
   font: inherit;
 }
 
+button {
+  border: 1px solid #6f59c9;
+  border-radius: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  color: #f7f4ff;
+  background: #4a339d;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 0.2rem solid #b9a9ff;
+  outline-offset: 0.2rem;
+}
+
+button:disabled {
+  color: #aaa1ba;
+  background: #312a40;
+  cursor: wait;
+}
+
 .app-shell {
   width: min(100% - 2rem, 90rem);
   margin-inline: auto;
@@ -73,6 +93,85 @@ h1 {
   border-radius: 999px;
   color: #d7d0e6;
   background: #121018;
+}
+
+.source-selection {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.7fr) minmax(20rem, 1.3fr);
+  gap: 1rem 1.5rem;
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid #2d2936;
+  border-radius: 1.25rem;
+  background: rgb(18 16 24 / 92%);
+}
+
+.source-selection__intro {
+  padding: 0.5rem;
+  color: #bdb7ca;
+}
+
+.source-selection__intro h2 {
+  margin-bottom: 0.5rem;
+  color: #f3f0ff;
+}
+
+.source-selection__controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.source-selection__message {
+  grid-column: 1 / -1;
+  min-height: 1.25rem;
+  margin: 0 0.5rem;
+  color: #aca2d0;
+  font-size: 0.85rem;
+}
+
+.source-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid #3b344a;
+  border-radius: 0.85rem;
+  background: #0d0c12;
+}
+
+.source-card h3,
+.source-card p,
+.source-card dl {
+  margin: 0;
+}
+
+.source-card__status {
+  margin-top: 0.2rem !important;
+  color: #76e3b2;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+}
+
+.source-card dl {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.source-card dl div {
+  min-width: 0;
+}
+
+.source-card dt {
+  color: #817b8d;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+}
+
+.source-card dd {
+  overflow: hidden;
+  margin: 0.1rem 0 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status-indicator {
@@ -181,6 +280,14 @@ h1 {
   }
 
   .stage {
+    grid-template-columns: 1fr;
+  }
+
+  .source-selection {
+    grid-template-columns: 1fr;
+  }
+
+  .source-selection__controls {
     grid-template-columns: 1fr;
   }
 }
