@@ -2,6 +2,7 @@ import type { ConfigFamily } from "../../config/registry.ts";
 
 export const PROJECT_COMMAND_CONTRACT_VERSION = 1 as const;
 export const PROJECT_LAYOUT_VERSION = 1 as const;
+export const LOCAL_SELECTION_SCHEMA_VERSION = 1 as const;
 
 export const PROJECT_CONFIG_REFERENCES = Object.freeze({
   app: "config/app.yaml",
@@ -18,6 +19,45 @@ export const PROJECT_CONFIG_REFERENCES = Object.freeze({
 
 export type ProjectConfigReferences = Readonly<Record<ConfigFamily, string>>;
 export type ProjectConfigSources = Readonly<Record<ConfigFamily, string>>;
+
+export type LocalSelectionKind = "svg" | "wav" | "export_target";
+export type LocalSelectionStatus = "ready";
+
+export interface LocalSelection {
+  readonly schemaVersion: typeof LOCAL_SELECTION_SCHEMA_VERSION;
+  readonly handle: string;
+  readonly kind: LocalSelectionKind;
+  readonly name: string;
+  readonly size: number;
+  readonly status: LocalSelectionStatus;
+}
+
+export interface LocalSelectionContext {
+  readonly svg?: LocalSelection;
+  readonly wav?: LocalSelection;
+  readonly exportTarget?: LocalSelection;
+}
+
+export interface NativeDialogSelection {
+  readonly authorizedRoot: string;
+  readonly selectedPath: string;
+}
+
+export interface NativeDialogOptions {
+  readonly kind: LocalSelectionKind;
+  readonly multiple: false;
+  readonly extensions: readonly string[];
+}
+
+export type NativeDialogAdapter = (
+  options: NativeDialogOptions,
+) => Promise<NativeDialogSelection | null>;
+
+interface LocalSelectionResponse {
+  readonly schemaVersion: number;
+  readonly outcome: "selected" | "cancelled";
+  readonly selection: LocalSelection | null;
+}
 
 export interface ProjectSnapshotResponse {
   readonly commandContractVersion: typeof PROJECT_COMMAND_CONTRACT_VERSION;
@@ -53,4 +93,70 @@ export function readProjectSnapshot(
       configFiles,
     },
   });
+}
+
+const LOCAL_SELECTION_EXTENSIONS = Object.freeze({
+  svg: ["svg"],
+  wav: ["wav"],
+  export_target: [],
+} satisfies Record<LocalSelectionKind, readonly string[]>);
+
+function contextKey(kind: LocalSelectionKind): keyof LocalSelectionContext {
+  if (kind === "export_target") return "exportTarget";
+  return kind;
+}
+
+function assertSelectionResponse(
+  response: LocalSelectionResponse,
+  expectedKind: LocalSelectionKind,
+): LocalSelection | null {
+  if (response.schemaVersion !== LOCAL_SELECTION_SCHEMA_VERSION) {
+    throw new Error("Unsupported LocalSelection schema version");
+  }
+  if (response.outcome === "cancelled") {
+    if (response.selection !== null) throw new Error("Invalid cancelled LocalSelection response");
+    return null;
+  }
+  if (response.outcome !== "selected") throw new Error("Invalid LocalSelection outcome");
+  const selection = response.selection;
+  if (
+    !selection ||
+    selection.schemaVersion !== LOCAL_SELECTION_SCHEMA_VERSION ||
+    selection.kind !== expectedKind ||
+    selection.status !== "ready" ||
+    typeof selection.name !== "string" ||
+    selection.name.length === 0 ||
+    typeof selection.handle !== "string" ||
+    selection.handle.length === 0 ||
+    !Number.isSafeInteger(selection.size) ||
+    selection.size < 0
+  ) {
+    throw new Error("Invalid LocalSelection response");
+  }
+  return selection;
+}
+
+export async function selectOneLocalFile(
+  kind: LocalSelectionKind,
+  currentContext: LocalSelectionContext,
+  openNativeDialog: NativeDialogAdapter,
+  invoke: ProjectInvoker = defaultInvoker,
+): Promise<LocalSelectionContext> {
+  const dialogSelection = await openNativeDialog({
+    kind,
+    multiple: false,
+    extensions: LOCAL_SELECTION_EXTENSIONS[kind],
+  });
+  if (dialogSelection === null) return currentContext;
+
+  const response = await invoke<LocalSelectionResponse>("register_local_selection", {
+    request: {
+      schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
+      kind,
+      dialogSelection,
+    },
+  });
+  const selection = assertSelectionResponse(response, kind);
+  if (selection === null) return currentContext;
+  return Object.freeze({ ...currentContext, [contextKey(kind)]: Object.freeze(selection) });
 }

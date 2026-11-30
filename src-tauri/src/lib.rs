@@ -13,9 +13,11 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .manage(commands::local_selection::LocalSelectionRegistry::default())
         .invoke_handler(tauri::generate_handler![
             commands::foundation::foundation_status,
             commands::foundation::set_fullscreen,
+            commands::local_selection::register_local_selection,
             commands::project::load_project_snapshot
         ])
         .run(tauri::generate_context!())
