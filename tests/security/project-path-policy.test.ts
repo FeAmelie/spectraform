@@ -52,3 +52,16 @@ test("symlinks escaping the project root are rejected", async () => {
     code: "outside_project_root",
   });
 });
+
+test("LocalAssetChunk preserves canonical and symlink rejection before opening bytes", async () => {
+  const source = await readFile(
+    new URL("../../src-tauri/src/commands/local_asset_chunk.rs", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /fs::symlink_metadata\(path\)/);
+  assert.match(source, /file_type\(\)\.is_symlink\(\)/);
+  assert.match(source, /let canonical = path[\s\S]*?\.canonicalize\(\)/);
+  assert.match(source, /canonical != path/);
+  assert.ok(source.indexOf("symlink_metadata(path)") < source.indexOf("File::open(&canonical)"));
+});

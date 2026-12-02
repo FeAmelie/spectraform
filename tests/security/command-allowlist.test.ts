@@ -17,6 +17,7 @@ test("the Rust invoke handler preserves the reviewed v1 command allowlist", asyn
   assert.deepEqual(commands, [
     "commands::foundation::foundation_status",
     "commands::foundation::set_fullscreen",
+    "commands::local_asset_chunk::read_local_asset_chunk_command",
     "commands::local_selection::register_local_selection",
     "commands::project::load_project_snapshot",
   ]);
