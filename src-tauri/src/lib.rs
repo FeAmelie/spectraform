@@ -16,6 +16,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(commands::local_asset_chunk::LocalAssetChunkConfig::default())
         .manage(commands::local_selection::LocalSelectionRegistry::default())
         .setup(|app| {
             app.manage(commands::local_selection::TrustedDialogState::native(
@@ -26,6 +27,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::foundation::foundation_status,
             commands::foundation::set_fullscreen,
+            commands::local_asset_chunk::read_local_asset_chunk_command,
             commands::local_selection::register_local_selection,
             commands::project::load_project_snapshot
         ])

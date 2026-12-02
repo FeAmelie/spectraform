@@ -12,6 +12,10 @@ import {
 } from "../../src/platform/tauri/projectCommand.ts";
 
 const rustSourceUrl = new URL("../../src-tauri/src/commands/local_selection.rs", import.meta.url);
+const chunkSourceUrl = new URL(
+  "../../src-tauri/src/commands/local_asset_chunk.rs",
+  import.meta.url,
+);
 
 function selection(kind: LocalSelectionKind, name: string, size: number): LocalSelection {
   return {
@@ -124,4 +128,17 @@ test("native registration owns authorization and rejects forged path fields", as
   assert.match(source, /reason: "symlink_escape"/);
   assert.doesNotMatch(source, /pub\s+selected_path|pub\s+authorized_root/);
   assert.doesNotMatch(source, /println!|eprintln!|dbg!|tracing::|\blog::/);
+});
+
+test("LocalAssetChunk consumes the accepted registry without broadening selection semantics", async () => {
+  const [selectionSource, chunkSource] = await Promise.all([
+    readFile(rustSourceUrl, "utf8"),
+    readFile(chunkSourceUrl, "utf8"),
+  ]);
+
+  assert.match(selectionSource, /pub\(crate\) fn resolve/);
+  assert.match(chunkSource, /impl AssetResolver for LocalSelectionRegistry/);
+  assert.match(chunkSource, /self\.resolve\(handle, kind\)/);
+  assert.doesNotMatch(chunkSource, /blocking_pick_file|blocking_save_file|DialogExt/);
+  assert.doesNotMatch(chunkSource, /\.insert\(/);
 });
