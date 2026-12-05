@@ -30,6 +30,7 @@ export type SvgRejectionCode =
   | "event_handler"
   | "style_content"
   | "external_reference"
+  | "unsafe_presentation"
   | "invalid_intrinsic_size";
 
 export interface SafeSvgDocumentV1 {
@@ -195,12 +196,10 @@ function inspectPassiveSvg(source: string): SafeSvgDocumentV1["intrinsic"] {
   if (/<\s*\/?\s*style\b|\sstyle\s*=/iu.test(source)) {
     throw new SvgSafetyError("style_content");
   }
-  if (
-    /\s(?:href|xlink:href|src|xml:base)\s*=/iu.test(source) ||
-    /url\s*\(|@import/iu.test(source)
-  ) {
+  if (/\s(?:href|xlink:href|src|xml:base)\s*=/iu.test(source) || /@import/iu.test(source)) {
     throw new SvgSafetyError("external_reference");
   }
+  validatePresentationAttributes(source);
 
   const root = /^\s*(?:<\?xml\s[^?]*\?>\s*)?<svg\b([^>]*)>/iu.exec(source);
   if (!root || !/<\/svg>\s*$/iu.test(source)) throw new SvgSafetyError("malformed_svg");
@@ -238,6 +237,73 @@ function inspectPassiveSvg(source: string): SafeSvgDocumentV1["intrinsic"] {
     height: resolvedHeight,
     viewBox: Object.freeze([...resolvedViewBox]) as readonly [number, number, number, number],
   });
+}
+
+const PAINT_ATTRIBUTES = new Set([
+  "color",
+  "fill",
+  "flood-color",
+  "lighting-color",
+  "stop-color",
+  "stroke",
+]);
+
+const LOCAL_REFERENCE_ATTRIBUTES = new Set([
+  "clip-path",
+  "filter",
+  "marker",
+  "marker-end",
+  "marker-mid",
+  "marker-start",
+  "mask",
+]);
+
+function validatePresentationAttributes(source: string): void {
+  const attributes = source.matchAll(
+    /\s([a-z_][\w.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu,
+  );
+  for (const match of attributes) {
+    const name = (match[1] ?? "").toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    const collapsed = value.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/[\s\u0000-\u001f]+/gu, "");
+
+    if (/[\\&]/u.test(value) || /@import/iu.test(collapsed)) {
+      throw new SvgSafetyError("external_reference");
+    }
+    if (
+      /url\(/iu.test(collapsed) &&
+      !(
+        (PAINT_ATTRIBUTES.has(name) && isSafePaint(value)) ||
+        (LOCAL_REFERENCE_ATTRIBUTES.has(name) && isSafeLocalReference(value))
+      )
+    ) {
+      throw new SvgSafetyError("external_reference");
+    }
+    if (PAINT_ATTRIBUTES.has(name) && !isSafePaint(value)) {
+      throw new SvgSafetyError("unsafe_presentation");
+    }
+    if (LOCAL_REFERENCE_ATTRIBUTES.has(name) && !isSafeLocalReference(value)) {
+      throw new SvgSafetyError("unsafe_presentation");
+    }
+    if (name === "cursor" || name === "color-profile") {
+      throw new SvgSafetyError("unsafe_presentation");
+    }
+  }
+}
+
+function isSafePaint(value: string): boolean {
+  const normalized = value.trim();
+  return (
+    /^(?:none|currentColor|transparent|[a-z]+)$/iu.test(normalized) ||
+    /^#[a-f\d]{3,8}$/iu.test(normalized) ||
+    /^(?:rgb|rgba|hsl|hsla)\([\d.%+\-\s,]+\)$/iu.test(normalized) ||
+    /^url\(\s*#[a-z_][\w.-]*\s*\)$/iu.test(normalized)
+  );
+}
+
+function isSafeLocalReference(value: string): boolean {
+  const normalized = value.trim();
+  return normalized === "none" || /^url\(\s*#[a-z_][\w.-]*\s*\)$/iu.test(normalized);
 }
 
 function attributeValue(attributes: string, name: string): string | null {

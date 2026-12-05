@@ -31,7 +31,7 @@ test("renders the offline application shell with semantic regions", async ({ pag
   expect(remoteRequests).toEqual([]);
 });
 
-test("renders one passive local SVG and preserves it across 12 attacks, cancel, and bridge failure", async ({
+test("renders one passive local SVG and preserves it across named attacks, cancel, and bridge failure", async ({
   page,
 }) => {
   const passive = [
@@ -54,7 +54,20 @@ test("renders one passive local SVG and preserves it across 12 attacks, cancel, 
     '<svg viewBox="0 0 1 1"><animate attributeName="x"/></svg>',
     '<svg viewBox="0 0 1 1"><iframe/></svg>',
   ];
-  const fixtures = [passive, ...attackSources, null, passive].map((source, index) => ({
+  const cssEscapeSources = [
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\72l(https://example.invalid/a#p)"/></svg>`,
+    String.raw`<svg viewBox="0 0 1 1"><path stroke="\75rl(https://example.invalid/b#p)"/></svg>`,
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\000072l(https://example.invalid/c#p)"/></svg>`,
+    String.raw`<svg viewBox="0 0 1 1"><path fill="\75\72\6c(https://example.invalid/d#p)"/></svg>`,
+    '<svg viewBox="0 0 1 1"><path fill="u/**/rl(https://example.invalid/e#p)"/></svg>',
+    '<svg viewBox="0 0 1 1"><path fill="u&#x72;l(https://example.invalid/f#p)"/></svg>',
+    String.raw`<svg viewBox="0 0 1 1"><path filter="u\72l(https://example.invalid/g#p)"/></svg>`,
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\72 l(https://example.invalid/h#p)"/></svg>`,
+  ];
+  const generatedAttackSources = [...attackSources, ...cssEscapeSources];
+  const cancelIndex = generatedAttackSources.length + 1;
+  const bridgeErrorIndex = cancelIndex + 1;
+  const fixtures = [passive, ...generatedAttackSources, null, passive].map((source, index) => ({
     source,
     handle: `local-svg-${String(index).padStart(16, "0")}`,
     name: index === 0 ? "generated-safe.svg" : `generated-case-${index}.svg`,
@@ -62,7 +75,8 @@ test("renders one passive local SVG and preserves it across 12 attacks, cancel, 
       source === null
         ? null
         : createHash("sha256").update(new TextEncoder().encode(source)).digest("hex"),
-    mode: index === 13 ? "cancel" : index === 14 ? "bridge-error" : "selected",
+    mode:
+      index === cancelIndex ? "cancel" : index === bridgeErrorIndex ? "bridge-error" : "selected",
   }));
 
   await page.addInitScript((generatedFixtures) => {
@@ -189,7 +203,7 @@ test("renders one passive local SVG and preserves it across 12 attacks, cancel, 
   await expect(page.getByTestId("svg-preview").locator("svg")).toBeVisible();
   const validPreview = await page.getByTestId("svg-preview").innerHTML();
 
-  for (let index = 0; index < attackSources.length; index += 1) {
+  for (let index = 0; index < generatedAttackSources.length; index += 1) {
     await chooseSvg.click();
     await expect(page.getByTestId("selection-message")).toContainText("SVG rejected:");
     await expect(page.getByTestId("svg-selection")).toContainText("generated-safe.svg");

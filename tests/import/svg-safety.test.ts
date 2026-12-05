@@ -188,6 +188,41 @@ const attacks: ReadonlyArray<readonly [name: string, source: string, expected: S
     ["iframe", '<svg viewBox="0 0 1 1"><iframe/></svg>', "active_element"],
   ];
 
+const cssEscapeAttacks: ReadonlyArray<readonly [name: string, source: string]> = [
+  [
+    "short-hex-escape",
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\72l(https://example.invalid/a#p)"/></svg>`,
+  ],
+  [
+    "leading-hex-escape",
+    String.raw`<svg viewBox="0 0 1 1"><path stroke="\75rl(https://example.invalid/b#p)"/></svg>`,
+  ],
+  [
+    "six-digit-hex-escape",
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\000072l(https://example.invalid/c#p)"/></svg>`,
+  ],
+  [
+    "fully-escaped-url",
+    String.raw`<svg viewBox="0 0 1 1"><path fill="\75\72\6c(https://example.invalid/d#p)"/></svg>`,
+  ],
+  [
+    "comment-split-url",
+    '<svg viewBox="0 0 1 1"><path fill="u/**/rl(https://example.invalid/e#p)"/></svg>',
+  ],
+  [
+    "entity-obfuscated-url",
+    '<svg viewBox="0 0 1 1"><path fill="u&#x72;l(https://example.invalid/f#p)"/></svg>',
+  ],
+  [
+    "escaped-filter-reference",
+    String.raw`<svg viewBox="0 0 1 1"><path filter="u\72l(https://example.invalid/g#p)"/></svg>`,
+  ],
+  [
+    "terminated-hex-escape",
+    String.raw`<svg viewBox="0 0 1 1"><path fill="u\72 l(https://example.invalid/h#p)"/></svg>`,
+  ],
+];
+
 test("12 named generated attack fixtures produce 12 defined fail-closed rejections", async () => {
   assert.equal(attacks.length, 12);
   for (const [name, source, expected] of attacks) {
@@ -201,6 +236,39 @@ test("12 named generated attack fixtures produce 12 defined fail-closed rejectio
       },
     );
   }
+});
+
+test("CSS escapes, comments, and entities cannot hide external presentation references", async () => {
+  assert.equal(cssEscapeAttacks.length, 8);
+  for (const [name, source] of cssEscapeAttacks) {
+    const bytes = encoder.encode(source);
+    await assert.rejects(
+      () => analyzeSvgBytes(bytes, digest(bytes)),
+      (error: unknown) => {
+        assert.ok(error instanceof SvgSafetyError, name);
+        assert.equal(error.code, "external_reference", name);
+        return true;
+      },
+    );
+  }
+});
+
+test("presentation values are allowlisted while local paint-server references remain passive", async () => {
+  const source = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">',
+    '  <defs><linearGradient id="g"><stop offset="0" stop-color="#7049ff"/></linearGradient></defs>',
+    '  <rect width="4" height="4" fill="url(#g)" stroke="rgb(255, 255, 255)"/>',
+    "</svg>",
+  ].join("\n");
+  const bytes = encoder.encode(source);
+  const document = await analyzeSvgBytes(bytes, digest(bytes));
+  assert.equal(document.sourceText, source);
+
+  const unsafe = encoder.encode('<svg viewBox="0 0 1 1"><path fill="var(--remote-paint)"/></svg>');
+  await assert.rejects(
+    () => analyzeSvgBytes(unsafe, digest(unsafe)),
+    (error: unknown) => error instanceof SvgSafetyError && error.code === "unsafe_presentation",
+  );
 });
 
 test("invalid receipts and oversized selections fail before any chunk or parser input", async () => {
