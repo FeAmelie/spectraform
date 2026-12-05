@@ -1,8 +1,14 @@
 import type { ProjectRuntimeContext } from "../project/ProjectSnapshot.ts";
+import { PlaybackClock } from "../../audio/PlaybackClock.ts";
 
 export class RuntimeContextStore {
   #active: ProjectRuntimeContext | undefined;
   #activationCount = 0;
+  readonly playbackClock: PlaybackClock;
+
+  constructor(playbackClock = new PlaybackClock()) {
+    this.playbackClock = playbackClock;
+  }
 
   get active(): ProjectRuntimeContext | undefined {
     return this.#active;

@@ -1,6 +1,18 @@
 import type { VersionedContractV1 } from "./version.ts";
 
 export type AudioSourceKind = "local-file" | "generated-test";
+export type PreviewPlaybackState = "stopped" | "paused" | "playing";
+
+export interface PlaybackClockV1 extends VersionedContractV1 {
+  readonly state: PreviewPlaybackState;
+  readonly positionSeconds: number;
+  readonly durationSeconds: number;
+  setDuration(durationSeconds: number): void;
+  play(): void;
+  pause(): void;
+  stop(): void;
+  seek(positionSeconds: number): void;
+}
 
 export interface AudioSourceInfoV1 extends VersionedContractV1 {
   readonly opaqueSourceId: string;

@@ -1,5 +1,10 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 
+import {
+  WebAudioPreviewAdapter,
+  WebAudioPreviewError,
+  type WebAudioPreviewSnapshot,
+} from "../audio/WebAudioPreviewAdapter.ts";
 import {
   loadSafeSvgDocument,
   SvgSafetyError,
@@ -15,6 +20,14 @@ import { AppErrorBoundary } from "./AppErrorBoundary";
 import { DebugSlot } from "../ui/debug/DebugSlot";
 import { Stage } from "../ui/stage/Stage";
 import { AppStatus } from "../ui/status/AppStatus";
+import { RuntimeContextStore } from "./runtime/RuntimeContextStore.ts";
+
+const EMPTY_AUDIO_SNAPSHOT: WebAudioPreviewSnapshot = Object.freeze({
+  state: "stopped",
+  positionSeconds: 0,
+  durationSeconds: 0,
+  ready: false,
+});
 
 function RuntimeShell() {
   const shouldSimulateError = new URLSearchParams(window.location.search).has("simulate-error");
@@ -22,6 +35,11 @@ function RuntimeShell() {
   const [pendingKind, setPendingKind] = useState<LocalSelectionKind | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [svgDocument, setSvgDocument] = useState<SafeSvgDocumentV1 | null>(null);
+  const [runtimeStore] = useState(() => new RuntimeContextStore());
+  const [audioPreview] = useState(() => new WebAudioPreviewAdapter(runtimeStore.playbackClock));
+  const [audioSnapshot, setAudioSnapshot] = useState<WebAudioPreviewSnapshot>(EMPTY_AUDIO_SNAPSHOT);
+
+  useEffect(() => () => void audioPreview.dispose(), [audioPreview]);
 
   if (shouldSimulateError) {
     throw new Error("Simulated local shell failure");
@@ -36,16 +54,44 @@ function RuntimeShell() {
         const document = await loadSafeSvgDocument(next.svg);
         setSvgDocument(document);
       }
+      if (kind === "wav" && next !== selections && next.wav) {
+        setAudioSnapshot(await audioPreview.prepare(next.wav));
+      }
       setSelections(next);
     } catch (error) {
       setSelectionError(
         error instanceof SvgSafetyError
           ? `SVG rejected: ${error.code}`
-          : `Could not select ${kind.toUpperCase()}. Try again.`,
+          : error instanceof WebAudioPreviewError
+            ? `WAV rejected: ${error.code}`
+            : `Could not select ${kind.toUpperCase()}. Try again.`,
       );
     } finally {
       setPendingKind(null);
     }
+  }
+
+  async function playAudio() {
+    setSelectionError(null);
+    try {
+      setAudioSnapshot(await audioPreview.play());
+    } catch (error) {
+      setSelectionError(
+        error instanceof WebAudioPreviewError ? error.message : "Could not play WAV. Try again.",
+      );
+    }
+  }
+
+  function pauseAudio() {
+    setAudioSnapshot(audioPreview.pause());
+  }
+
+  function stopAudio() {
+    setAudioSnapshot(audioPreview.stop());
+  }
+
+  function seekAudio(positionSeconds: number) {
+    setAudioSnapshot(audioPreview.seek(positionSeconds));
   }
 
   return (
@@ -90,10 +136,63 @@ function RuntimeShell() {
         >
           {selectionError ?? (pendingKind ? "Opening secure native file dialog…" : "Ready")}
         </p>
+        <AudioControls
+          snapshot={audioSnapshot}
+          onPlay={playAudio}
+          onPause={pauseAudio}
+          onStop={stopAudio}
+          onSeek={seekAudio}
+        />
       </section>
 
       <Stage svgDocument={svgDocument} />
       <DebugSlot />
+    </div>
+  );
+}
+
+interface AudioControlsProps {
+  readonly snapshot: WebAudioPreviewSnapshot;
+  readonly onPlay: () => Promise<void>;
+  readonly onPause: () => void;
+  readonly onStop: () => void;
+  readonly onSeek: (positionSeconds: number) => void;
+}
+
+function AudioControls({ snapshot, onPlay, onPause, onStop, onSeek }: AudioControlsProps) {
+  return (
+    <div class="audio-controls" data-testid="audio-controls">
+      <p data-testid="audio-position">
+        {snapshot.positionSeconds.toFixed(3)} / {snapshot.durationSeconds.toFixed(3)} seconds
+      </p>
+      <div>
+        <button type="button" disabled={!snapshot.ready} onClick={() => void onPlay()}>
+          Play
+        </button>
+        <button
+          type="button"
+          disabled={!snapshot.ready || snapshot.state !== "playing"}
+          onClick={onPause}
+        >
+          Pause
+        </button>
+        <button type="button" disabled={!snapshot.ready} onClick={onStop}>
+          Stop
+        </button>
+      </div>
+      <label>
+        Seek
+        <input
+          aria-label="Seek"
+          type="range"
+          min="0"
+          max={String(snapshot.durationSeconds)}
+          step="0.001"
+          value={String(snapshot.positionSeconds)}
+          disabled={!snapshot.ready}
+          onInput={(event) => onSeek(Number(event.currentTarget.value))}
+        />
+      </label>
     </div>
   );
 }

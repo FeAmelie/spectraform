@@ -3,6 +3,8 @@ export type {
   AudioSourceInfoV1,
   AudioSourceKind,
   AudioSourceV1,
+  PlaybackClockV1,
+  PreviewPlaybackState,
 } from "./audio-source.ts";
 export type { ControlSnapshotV1, ControlValueV1 } from "./control-snapshot.ts";
 export type {
