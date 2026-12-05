@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
 
+use super::local_asset_chunk::sha256_file;
+
 pub const LOCAL_SELECTION_SCHEMA_VERSION: u16 = 1;
+pub const DIGEST_RECEIPT_SCHEMA_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +46,17 @@ pub struct LocalSelection {
     pub name: String,
     pub size: u64,
     pub status: LocalSelectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest_receipt: Option<DigestReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DigestReceipt {
+    pub schema_version: u16,
+    pub handle: String,
+    pub kind: LocalSelectionKind,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -75,6 +89,7 @@ pub enum LocalSelectionError {
     WrongFileType { expected: &'static str },
     NotAFile,
     MetadataUnavailable,
+    DigestUnavailable,
     RegistryUnavailable,
 }
 
@@ -280,15 +295,21 @@ fn authorize_local_selection(
     };
     validate_extension(&approved, request.kind)?;
 
-    let (name, size) = match request.kind {
+    let (name, size, sha256) = match request.kind {
         LocalSelectionKind::Svg | LocalSelectionKind::Wav => {
-            let metadata =
-                fs::metadata(&approved).map_err(|_| LocalSelectionError::MetadataUnavailable)?;
-            (file_name(&approved)?, metadata.len())
+            let (size, sha256) =
+                sha256_file(&approved).map_err(|_| LocalSelectionError::DigestUnavailable)?;
+            (file_name(&approved)?, size, Some(sha256))
         }
-        LocalSelectionKind::ExportTarget => (file_name(&approved)?, 0),
+        LocalSelectionKind::ExportTarget => (file_name(&approved)?, 0, None),
     };
     let handle = registry.insert(request.kind, approved)?;
+    let digest_receipt = sha256.map(|sha256| DigestReceipt {
+        schema_version: DIGEST_RECEIPT_SCHEMA_VERSION,
+        handle: handle.clone(),
+        kind: request.kind,
+        sha256,
+    });
 
     Ok(LocalSelectionResponse {
         schema_version: LOCAL_SELECTION_SCHEMA_VERSION,
@@ -300,6 +321,7 @@ fn authorize_local_selection(
             name,
             size,
             status: LocalSelectionStatus::Ready,
+            digest_receipt,
         }),
     })
 }
@@ -330,6 +352,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::commands::local_asset_chunk::{
+        LocalAssetChunkConfig, LocalAssetChunkRequest, read_registered_local_asset_chunk,
+    };
 
     static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -421,6 +446,20 @@ mod tests {
         assert_eq!(dialog.calls(), 1);
         assert_eq!(selection.name, "mask.svg");
         assert_eq!(selection.size, 13);
+        let receipt = selection
+            .digest_receipt
+            .as_ref()
+            .expect("accepted SVG must include a digest receipt");
+        assert_eq!(receipt.schema_version, DIGEST_RECEIPT_SCHEMA_VERSION);
+        assert_eq!(receipt.handle, selection.handle);
+        assert_eq!(receipt.kind, LocalSelectionKind::Svg);
+        assert_eq!(receipt.sha256.len(), 64);
+        assert!(
+            receipt
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
         assert!(!selection.handle.contains("mask.svg"));
         assert!(
             !selection
@@ -437,6 +476,39 @@ mod tests {
                     .expect("fixture must canonicalize")
             )
         );
+        let first_chunk = read_registered_local_asset_chunk(
+            &registry,
+            LocalAssetChunkConfig::default(),
+            LocalAssetChunkRequest {
+                schema_version: 1,
+                handle: receipt.handle.clone(),
+                kind: receipt.kind,
+                sha256: receipt.sha256.clone(),
+                offset: 0,
+                length: selection.size,
+            },
+        );
+        assert_eq!(first_chunk.error, None);
+        assert_eq!(first_chunk.bytes, b"synthetic-svg");
+    }
+
+    #[test]
+    fn export_target_keeps_v1_semantics_without_a_digest_receipt() {
+        let fixture = Fixture::create();
+        let registry = LocalSelectionRegistry::default();
+        let target = fixture.selected_root.join("render.mp4");
+        let dialog = StubTrustedDialog::returning(Some(target));
+        let response = authorize_local_selection(
+            &registry,
+            &dialog,
+            Fixture::request(LocalSelectionKind::ExportTarget),
+        )
+        .expect("export target must be accepted");
+        let selection = response.selection.expect("selection must be present");
+
+        assert_eq!(selection.kind, LocalSelectionKind::ExportTarget);
+        assert_eq!(selection.digest_receipt, None);
+        assert_eq!(selection.size, 0);
     }
 
     #[test]

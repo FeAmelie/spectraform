@@ -11,8 +11,14 @@ import {
   type LocalAssetChunkErrorCode,
 } from "../../src/platform/tauri/localAssetChunkCommand.ts";
 import type {
+  LocalSelection,
   LocalSelectionKind,
   ProjectInvoker,
+} from "../../src/platform/tauri/projectCommand.ts";
+import {
+  DIGEST_RECEIPT_SCHEMA_VERSION,
+  LOCAL_SELECTION_SCHEMA_VERSION,
+  selectOneLocalFile,
 } from "../../src/platform/tauri/projectCommand.ts";
 
 const rustSourceUrl = new URL("../../src-tauri/src/commands/local_asset_chunk.rs", import.meta.url);
@@ -93,6 +99,48 @@ test("generated SVG and WAV fixtures reconstruct their selected SHA-256 exactly"
   }
 });
 
+test("an accepted digest receipt authorizes the first verified chunk without a path", async () => {
+  const handle = "opaque-svg-first-chunk";
+  const sha256 = digest(svgBytes);
+  const accepted: LocalSelection = {
+    schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
+    handle,
+    kind: "svg",
+    name: "generated.svg",
+    size: svgBytes.length,
+    status: "ready",
+    digestReceipt: {
+      schemaVersion: DIGEST_RECEIPT_SCHEMA_VERSION,
+      handle,
+      kind: "svg",
+      sha256,
+    },
+  };
+  const context = await selectOneLocalFile(
+    "svg",
+    Object.freeze({}),
+    async () =>
+      ({
+        schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
+        outcome: "selected",
+        selection: accepted,
+      }) as never,
+  );
+  assert.ok(context.svg?.digestReceipt);
+
+  const first = await readLocalAssetChunk(
+    context.svg,
+    context.svg.digestReceipt.sha256,
+    0,
+    1,
+    fixtureInvoker("svg", svgBytes),
+  );
+
+  assert.equal(first.ok, true);
+  assert.deepEqual([...first.bytes], [...svgBytes.subarray(0, 1)]);
+  assert.equal(JSON.stringify(context.svg).includes("path"), false);
+});
+
 test("12 stable negative responses expose zero bytes and perform zero fixture reads", async () => {
   const errors: LocalAssetChunkErrorCode[] = [
     "unsupported_schema_version",
@@ -108,7 +156,7 @@ test("12 stable negative responses expose zero bytes and perform zero fixture re
     "asset_unavailable",
     "asset_changed",
   ];
-  let fixtureReads = 0;
+  const fixtureReads = 0;
   const rejected: ProjectInvoker = async (_command, args) => {
     const request = args.request as Record<string, unknown>;
     const error = errors.shift();
