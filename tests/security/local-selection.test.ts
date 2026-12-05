@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
+  DIGEST_RECEIPT_SCHEMA_VERSION,
   LOCAL_SELECTION_SCHEMA_VERSION,
   selectOneLocalFile,
   type LocalSelection,
@@ -18,14 +19,27 @@ const chunkSourceUrl = new URL(
 );
 
 function selection(kind: LocalSelectionKind, name: string, size: number): LocalSelection {
-  return {
+  const handle = `local-${kind}-0000000000000001`;
+  const selected: LocalSelection = {
     schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
-    handle: `local-${kind}-0000000000000001`,
+    handle,
     kind,
     name,
     size,
     status: "ready",
   };
+  if (kind === "svg" || kind === "wav") {
+    return {
+      ...selected,
+      digestReceipt: {
+        schemaVersion: DIGEST_RECEIPT_SCHEMA_VERSION,
+        handle,
+        kind,
+        sha256: "a".repeat(64),
+      },
+    };
+  }
+  return selected;
 }
 
 function successfulInvoker(selected: LocalSelection): ProjectInvoker {
@@ -58,6 +72,8 @@ test("SVG and WAV requests expose only kind and schema while returning safe meta
   assert.deepEqual(context.wav, wav);
   assert.equal("selectedPath" in context.svg!, false);
   assert.equal("authorizedRoot" in context.wav!, false);
+  assert.equal(context.svg?.digestReceipt?.handle, context.svg?.handle);
+  assert.equal(context.wav?.digestReceipt?.kind, "wav");
 });
 
 test("native cancellation preserves the last valid context by identity", async () => {
@@ -115,6 +131,31 @@ test("unknown schema and mismatched selection kinds fail closed without replacin
   assert.equal(previous.wav?.name, "last-valid.wav");
 });
 
+test("missing, malformed, mismatched, or non-hex digest receipts fail with the stable response error", async () => {
+  const base = selection("svg", "mask.svg", 128);
+  const invalidSelections: unknown[] = [
+    { ...base, digestReceipt: undefined },
+    { ...base, digestReceipt: null },
+    { ...base, digestReceipt: { ...base.digestReceipt, schemaVersion: 2 } },
+    { ...base, digestReceipt: { ...base.digestReceipt, handle: "other-handle" } },
+    { ...base, digestReceipt: { ...base.digestReceipt, kind: "wav" } },
+    { ...base, digestReceipt: { ...base.digestReceipt, sha256: "A".repeat(64) } },
+  ];
+
+  for (const invalidSelection of invalidSelections) {
+    const invalid: ProjectInvoker = async () =>
+      ({
+        schemaVersion: LOCAL_SELECTION_SCHEMA_VERSION,
+        outcome: "selected",
+        selection: invalidSelection,
+      }) as never;
+    await assert.rejects(
+      () => selectOneLocalFile("svg", Object.freeze({}), invalid),
+      /^Error: Invalid LocalSelection response$/,
+    );
+  }
+});
+
 test("native registration owns authorization and rejects forged path fields", async () => {
   const source = await readFile(rustSourceUrl, "utf8");
 
@@ -126,6 +167,8 @@ test("native registration owns authorization and rejects forged path fields", as
   assert.match(source, /forged_webview_paths_fail_deserialization_without_registry_mutation/);
   assert.match(source, /reason: "traversal"/);
   assert.match(source, /reason: "symlink_escape"/);
+  assert.match(source, /DIGEST_RECEIPT_SCHEMA_VERSION/);
+  assert.match(source, /sha256_file\(&approved\)/);
   assert.doesNotMatch(source, /pub\s+selected_path|pub\s+authorized_root/);
   assert.doesNotMatch(source, /println!|eprintln!|dbg!|tracing::|\blog::/);
 });

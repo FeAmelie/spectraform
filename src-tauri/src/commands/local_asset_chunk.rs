@@ -137,45 +137,46 @@ trait AssetReader {
 
 struct FileAssetReader;
 
-impl AssetReader for FileAssetReader {
-    fn read_bound_chunk(
-        &self,
-        path: &Path,
-        offset: u64,
-        end: u64,
-    ) -> Result<(u64, String, Vec<u8>), LocalAssetChunkErrorCode> {
-        let link_metadata =
-            fs::symlink_metadata(path).map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
-        if link_metadata.file_type().is_symlink() {
-            return Err(LocalAssetChunkErrorCode::PathRejected);
-        }
-        let canonical = path
-            .canonicalize()
-            .map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
-        if canonical != path || !link_metadata.is_file() {
-            return Err(LocalAssetChunkErrorCode::PathRejected);
-        }
-        let expected_size = link_metadata.len();
-        if offset > expected_size || end > expected_size {
-            return Err(LocalAssetChunkErrorCode::RangeOutOfBounds);
-        }
+fn open_verified_asset(path: &Path) -> Result<(File, u64), LocalAssetChunkErrorCode> {
+    let link_metadata =
+        fs::symlink_metadata(path).map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
+    if link_metadata.file_type().is_symlink() {
+        return Err(LocalAssetChunkErrorCode::PathRejected);
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
+    if canonical != path || !link_metadata.is_file() {
+        return Err(LocalAssetChunkErrorCode::PathRejected);
+    }
+    let file = File::open(&canonical).map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
+    Ok((file, link_metadata.len()))
+}
 
-        let mut file =
-            File::open(&canonical).map_err(|_| LocalAssetChunkErrorCode::AssetUnavailable)?;
-        let mut sha = Sha256::new();
-        let mut chunk = Vec::with_capacity((end - offset) as usize);
-        let mut cursor = 0_u64;
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let count = file.read(&mut buffer).map_err(map_read_error)?;
-            if count == 0 {
-                break;
-            }
-            let count_u64 = count as u64;
-            let next = cursor
-                .checked_add(count_u64)
-                .ok_or(LocalAssetChunkErrorCode::IntegerOverflow)?;
-            sha.update(&buffer[..count]);
+fn stream_asset(
+    mut file: File,
+    expected_size: u64,
+    copy_range: Option<(u64, u64)>,
+) -> Result<(u64, String, Vec<u8>), LocalAssetChunkErrorCode> {
+    let mut sha = Sha256::new();
+    let mut chunk = Vec::with_capacity(
+        copy_range
+            .map(|(offset, end)| (end - offset) as usize)
+            .unwrap_or(0),
+    );
+    let mut cursor = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(map_read_error)?;
+        if count == 0 {
+            break;
+        }
+        let count_u64 = count as u64;
+        let next = cursor
+            .checked_add(count_u64)
+            .ok_or(LocalAssetChunkErrorCode::IntegerOverflow)?;
+        sha.update(&buffer[..count]);
+        if let Some((offset, end)) = copy_range {
             let copy_start = offset.max(cursor);
             let copy_end = end.min(next);
             if copy_start < copy_end {
@@ -183,12 +184,36 @@ impl AssetReader for FileAssetReader {
                 let end_index = (copy_end - cursor) as usize;
                 chunk.extend_from_slice(&buffer[start_index..end_index]);
             }
-            cursor = next;
         }
-        if cursor != expected_size || chunk.len() as u64 != end - offset {
-            return Err(LocalAssetChunkErrorCode::AssetChanged);
+        cursor = next;
+    }
+    if cursor != expected_size
+        || copy_range.is_some_and(|(offset, end)| chunk.len() as u64 != end - offset)
+    {
+        return Err(LocalAssetChunkErrorCode::AssetChanged);
+    }
+    Ok((cursor, hex_digest(sha.finalize()), chunk))
+}
+
+pub(crate) fn sha256_file(path: &Path) -> Result<(u64, String), LocalAssetChunkErrorCode> {
+    let (file, expected_size) = open_verified_asset(path)?;
+    let (actual_size, digest, bytes) = stream_asset(file, expected_size, None)?;
+    debug_assert!(bytes.is_empty());
+    Ok((actual_size, digest))
+}
+
+impl AssetReader for FileAssetReader {
+    fn read_bound_chunk(
+        &self,
+        path: &Path,
+        offset: u64,
+        end: u64,
+    ) -> Result<(u64, String, Vec<u8>), LocalAssetChunkErrorCode> {
+        let (file, expected_size) = open_verified_asset(path)?;
+        if offset > expected_size || end > expected_size {
+            return Err(LocalAssetChunkErrorCode::RangeOutOfBounds);
         }
-        Ok((cursor, hex_digest(sha.finalize()), chunk))
+        stream_asset(file, expected_size, Some((offset, end)))
     }
 }
 
@@ -243,6 +268,14 @@ fn read_local_asset_chunk(
     LocalAssetChunkResponse::accepted(&request, total_size, bytes)
 }
 
+pub(crate) fn read_registered_local_asset_chunk(
+    registry: &LocalSelectionRegistry,
+    config: LocalAssetChunkConfig,
+    request: LocalAssetChunkRequest,
+) -> LocalAssetChunkResponse {
+    read_local_asset_chunk(registry, &FileAssetReader, config, request)
+}
+
 fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -263,7 +296,7 @@ pub fn read_local_asset_chunk_command(
     config: tauri::State<'_, LocalAssetChunkConfig>,
     request: LocalAssetChunkRequest,
 ) -> LocalAssetChunkResponse {
-    read_local_asset_chunk(&*registry, &FileAssetReader, *config, request)
+    read_registered_local_asset_chunk(&registry, *config, request)
 }
 
 struct Sha256 {

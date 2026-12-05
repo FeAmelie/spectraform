@@ -3,6 +3,7 @@ import type { ConfigFamily } from "../../config/registry.ts";
 export const PROJECT_COMMAND_CONTRACT_VERSION = 1 as const;
 export const PROJECT_LAYOUT_VERSION = 1 as const;
 export const LOCAL_SELECTION_SCHEMA_VERSION = 1 as const;
+export const DIGEST_RECEIPT_SCHEMA_VERSION = 1 as const;
 
 export const PROJECT_CONFIG_REFERENCES = Object.freeze({
   app: "config/app.yaml",
@@ -23,6 +24,13 @@ export type ProjectConfigSources = Readonly<Record<ConfigFamily, string>>;
 export type LocalSelectionKind = "svg" | "wav" | "export_target";
 export type LocalSelectionStatus = "ready";
 
+export interface DigestReceipt {
+  readonly schemaVersion: typeof DIGEST_RECEIPT_SCHEMA_VERSION;
+  readonly handle: string;
+  readonly kind: Extract<LocalSelectionKind, "svg" | "wav">;
+  readonly sha256: string;
+}
+
 export interface LocalSelection {
   readonly schemaVersion: typeof LOCAL_SELECTION_SCHEMA_VERSION;
   readonly handle: string;
@@ -30,6 +38,7 @@ export interface LocalSelection {
   readonly name: string;
   readonly size: number;
   readonly status: LocalSelectionStatus;
+  readonly digestReceipt?: DigestReceipt;
 }
 
 export interface LocalSelectionContext {
@@ -110,6 +119,20 @@ function assertSelectionResponse(
     !Number.isSafeInteger(selection.size) ||
     selection.size < 0
   ) {
+    throw new Error("Invalid LocalSelection response");
+  }
+  const receipt = selection.digestReceipt;
+  if (expectedKind === "svg" || expectedKind === "wav") {
+    if (
+      !receipt ||
+      receipt.schemaVersion !== DIGEST_RECEIPT_SCHEMA_VERSION ||
+      receipt.handle !== selection.handle ||
+      receipt.kind !== selection.kind ||
+      !/^[a-f\d]{64}$/.test(receipt.sha256)
+    ) {
+      throw new Error("Invalid LocalSelection response");
+    }
+  } else if (receipt !== undefined) {
     throw new Error("Invalid LocalSelection response");
   }
   return selection;
