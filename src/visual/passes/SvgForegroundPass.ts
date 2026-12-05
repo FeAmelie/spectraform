@@ -1,6 +1,9 @@
 import { completePass, type RenderEvaluationContext, type RenderNode } from "../RenderNode.ts";
 import { appendVisualLayer } from "../VisualState.ts";
 
+// SLICE-002 is an isolated passive preview only. It must not satisfy FG-READY.
+export const SVG_FOREGROUND_READY_REQUIRED = false as const;
+
 export class SvgForegroundPass implements RenderNode {
   readonly id = "svg-foreground" as const;
 
