@@ -6,7 +6,9 @@ import { CompositePass } from "./passes/CompositePass.ts";
 import { ContrastPass } from "./passes/ContrastPass.ts";
 import { DeformationPass } from "./passes/DeformationPass.ts";
 import { FxPass } from "./passes/FxPass.ts";
-import { SvgForegroundPass } from "./passes/SvgForegroundPass.ts";
+import { SVG_FOREGROUND_READY_REQUIRED, SvgForegroundPass } from "./passes/SvgForegroundPass.ts";
+
+export const FG_READY_STATE = "blocked" as const;
 
 export const FOUNDATION_PASS_ORDER = [
   "background",
@@ -36,6 +38,9 @@ export class RenderGraph {
       new CompositePass(),
     ],
   ) {
+    if (SVG_FOREGROUND_READY_REQUIRED !== false || FG_READY_STATE !== "blocked") {
+      throw new Error("Passive SVG preview must not advance FG-READY");
+    }
     const ids = nodes.map((node) => node.id);
     if (JSON.stringify(ids) !== JSON.stringify(FOUNDATION_PASS_ORDER)) {
       throw new Error(

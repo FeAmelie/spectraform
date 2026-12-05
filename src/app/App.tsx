@@ -1,6 +1,11 @@
 import { useState } from "preact/hooks";
 
 import {
+  loadSafeSvgDocument,
+  SvgSafetyError,
+  type SafeSvgDocumentV1,
+} from "../import/SvgSafety.ts";
+import {
   selectOneLocalFile,
   type LocalSelection,
   type LocalSelectionContext,
@@ -16,6 +21,7 @@ function RuntimeShell() {
   const [selections, setSelections] = useState<LocalSelectionContext>(Object.freeze({}));
   const [pendingKind, setPendingKind] = useState<LocalSelectionKind | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [svgDocument, setSvgDocument] = useState<SafeSvgDocumentV1 | null>(null);
 
   if (shouldSimulateError) {
     throw new Error("Simulated local shell failure");
@@ -26,9 +32,17 @@ function RuntimeShell() {
     setSelectionError(null);
     try {
       const next = await selectOneLocalFile(kind, selections);
+      if (kind === "svg" && next !== selections && next.svg) {
+        const document = await loadSafeSvgDocument(next.svg);
+        setSvgDocument(document);
+      }
       setSelections(next);
-    } catch {
-      setSelectionError(`Could not select ${kind.toUpperCase()}. Try again.`);
+    } catch (error) {
+      setSelectionError(
+        error instanceof SvgSafetyError
+          ? `SVG rejected: ${error.code}`
+          : `Could not select ${kind.toUpperCase()}. Try again.`,
+      );
     } finally {
       setPendingKind(null);
     }
@@ -68,12 +82,17 @@ function RuntimeShell() {
             onSelect={select}
           />
         </div>
-        <p class="source-selection__message" role="status" aria-live="polite">
+        <p
+          class="source-selection__message"
+          role="status"
+          aria-live="polite"
+          data-testid="selection-message"
+        >
           {selectionError ?? (pendingKind ? "Opening secure native file dialog…" : "Ready")}
         </p>
       </section>
 
-      <Stage />
+      <Stage svgDocument={svgDocument} />
       <DebugSlot />
     </div>
   );
