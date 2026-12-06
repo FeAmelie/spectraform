@@ -12,14 +12,20 @@ import {
 } from "../import/SvgSafety.ts";
 import {
   selectOneLocalFile,
-  type LocalSelection,
   type LocalSelectionContext,
   type LocalSelectionKind,
 } from "../platform/tauri/projectCommand";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import { DebugSlot } from "../ui/debug/DebugSlot";
+import {
+  createRecoveryIssue,
+  ImportPanel,
+  type RecoveryIssue,
+  type RecoveryIssueCode,
+} from "../ui/import/ImportPanel.tsx";
 import { Stage } from "../ui/stage/Stage";
 import { AppStatus } from "../ui/status/AppStatus";
+import { PlaybackBar } from "../ui/status/PlaybackBar.tsx";
 import { RuntimeContextStore } from "./runtime/RuntimeContextStore.ts";
 
 const EMPTY_AUDIO_SNAPSHOT: WebAudioPreviewSnapshot = Object.freeze({
@@ -33,7 +39,7 @@ function RuntimeShell() {
   const shouldSimulateError = new URLSearchParams(window.location.search).has("simulate-error");
   const [selections, setSelections] = useState<LocalSelectionContext>(Object.freeze({}));
   const [pendingKind, setPendingKind] = useState<LocalSelectionKind | null>(null);
-  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [recoveryIssue, setRecoveryIssue] = useState<RecoveryIssue | null>(null);
   const [svgDocument, setSvgDocument] = useState<SafeSvgDocumentV1 | null>(null);
   const [runtimeStore] = useState(() => new RuntimeContextStore());
   const [audioPreview] = useState(() => new WebAudioPreviewAdapter(runtimeStore.playbackClock));
@@ -58,9 +64,11 @@ function RuntimeShell() {
 
   async function select(kind: "svg" | "wav") {
     setPendingKind(kind);
-    setSelectionError(null);
+    setRecoveryIssue(null);
+    let phase: "selection" | "import" = "selection";
     try {
       const next = await selectOneLocalFile(kind, selections);
+      phase = "import";
       if (kind === "svg" && next !== selections && next.svg) {
         const document = await loadSafeSvgDocument(next.svg);
         setSvgDocument(document);
@@ -70,26 +78,18 @@ function RuntimeShell() {
       }
       setSelections(next);
     } catch (error) {
-      setSelectionError(
-        error instanceof SvgSafetyError
-          ? `SVG rejected: ${error.code}`
-          : error instanceof WebAudioPreviewError
-            ? `WAV rejected: ${error.code}`
-            : `Could not select ${kind.toUpperCase()}. Try again.`,
-      );
+      setRecoveryIssue(createRecoveryIssue(classifyImportIssue(kind, phase, error)));
     } finally {
       setPendingKind(null);
     }
   }
 
   async function playAudio() {
-    setSelectionError(null);
+    setRecoveryIssue(null);
     try {
       setAudioSnapshot(await audioPreview.play());
-    } catch (error) {
-      setSelectionError(
-        error instanceof WebAudioPreviewError ? error.message : "Could not play WAV. Try again.",
-      );
+    } catch {
+      setRecoveryIssue(createRecoveryIssue("PLAYBACK_START_FAILED"));
     }
   }
 
@@ -102,11 +102,19 @@ function RuntimeShell() {
   }
 
   function seekAudio(positionSeconds: number) {
-    setAudioSnapshot(audioPreview.seek(positionSeconds));
+    setRecoveryIssue(null);
+    try {
+      setAudioSnapshot(audioPreview.seek(positionSeconds));
+    } catch {
+      setRecoveryIssue(createRecoveryIssue("PLAYBACK_SEEK_FAILED"));
+    }
   }
 
   return (
-    <div class="app-shell">
+    <div
+      class={`app-shell${audioSnapshot.state === "playing" ? " app-shell--reacting" : ""}`}
+      data-playback-state={audioSnapshot.state}
+    >
       <header class="app-header">
         <div>
           <p class="eyebrow">Audio-reactive visual engine</p>
@@ -115,46 +123,20 @@ function RuntimeShell() {
         <AppStatus state="ready" message="Offline shell ready" />
       </header>
 
-      <section class="source-selection" aria-labelledby="source-selection-title">
-        <div class="source-selection__intro">
-          <p class="eyebrow">Local sources</p>
-          <h2 id="source-selection-title">Choose artwork and audio</h2>
-          <p>Files stay on this device. Spectraform retains only a temporary opaque handle.</p>
-        </div>
-        <div class="source-selection__controls">
-          <SelectionControl
-            label="SVG artwork"
-            kind="svg"
-            selection={selections.svg}
-            pending={pendingKind === "svg"}
-            disabled={pendingKind !== null}
-            onSelect={select}
-          />
-          <SelectionControl
-            label="WAV audio"
-            kind="wav"
-            selection={selections.wav}
-            pending={pendingKind === "wav"}
-            disabled={pendingKind !== null}
-            onSelect={select}
-          />
-        </div>
-        <p
-          class="source-selection__message"
-          role="status"
-          aria-live="polite"
-          data-testid="selection-message"
-        >
-          {selectionError ?? (pendingKind ? "Opening secure native file dialog…" : "Ready")}
-        </p>
-        <AudioControls
-          snapshot={audioSnapshot}
-          onPlay={playAudio}
-          onPause={pauseAudio}
-          onStop={stopAudio}
-          onSeek={seekAudio}
-        />
-      </section>
+      <ImportPanel
+        selections={selections}
+        pendingKind={pendingKind}
+        issue={recoveryIssue}
+        onSelect={select}
+      />
+
+      <PlaybackBar
+        snapshot={audioSnapshot}
+        onPlay={playAudio}
+        onPause={pauseAudio}
+        onStop={stopAudio}
+        onSeek={seekAudio}
+      />
 
       <Stage svgDocument={svgDocument} />
       <DebugSlot />
@@ -162,90 +144,37 @@ function RuntimeShell() {
   );
 }
 
-interface AudioControlsProps {
-  readonly snapshot: WebAudioPreviewSnapshot;
-  readonly onPlay: () => Promise<void>;
-  readonly onPause: () => void;
-  readonly onStop: () => void;
-  readonly onSeek: (positionSeconds: number) => void;
+function classifyImportIssue(
+  kind: "svg" | "wav",
+  phase: "selection" | "import",
+  error: unknown,
+): RecoveryIssueCode {
+  if (phase === "selection")
+    return kind === "svg" ? "SVG_SELECTION_FAILED" : "WAV_SELECTION_FAILED";
+  if (kind === "svg") {
+    const svgCode = errorCode(error);
+    const isSvgSafetyError =
+      error instanceof SvgSafetyError || errorName(error) === "SvgSafetyError";
+    if (
+      isSvgSafetyError &&
+      svgCode !== null &&
+      ["chunk_rejected", "chunk_contract_violation", "digest_mismatch"].includes(svgCode)
+    ) {
+      return "SVG_IMPORT_READ_FAILED";
+    }
+    return isSvgSafetyError ? "SVG_IMPORT_REJECTED" : "SVG_SELECTION_FAILED";
+  }
+  return error instanceof WebAudioPreviewError || errorName(error) === "WebAudioPreviewError"
+    ? "WAV_IMPORT_REJECTED"
+    : "WAV_DECODE_FAILED";
 }
 
-function AudioControls({ snapshot, onPlay, onPause, onStop, onSeek }: AudioControlsProps) {
-  return (
-    <div class="audio-controls" data-testid="audio-controls">
-      <p data-testid="audio-position">
-        {snapshot.positionSeconds.toFixed(3)} / {snapshot.durationSeconds.toFixed(3)} seconds
-      </p>
-      <div>
-        <button type="button" disabled={!snapshot.ready} onClick={() => void onPlay()}>
-          Play
-        </button>
-        <button
-          type="button"
-          disabled={!snapshot.ready || snapshot.state !== "playing"}
-          onClick={onPause}
-        >
-          Pause
-        </button>
-        <button type="button" disabled={!snapshot.ready} onClick={onStop}>
-          Stop
-        </button>
-      </div>
-      <label>
-        Seek
-        <input
-          aria-label="Seek"
-          type="range"
-          min="0"
-          max={String(snapshot.durationSeconds)}
-          step="0.001"
-          value={String(snapshot.positionSeconds)}
-          disabled={!snapshot.ready}
-          onInput={(event) => onSeek(Number(event.currentTarget.value))}
-        />
-      </label>
-    </div>
-  );
+function errorName(error: unknown): string | null {
+  return typeof error === "object" && error !== null && "name" in error ? String(error.name) : null;
 }
 
-interface SelectionControlProps {
-  readonly label: string;
-  readonly kind: "svg" | "wav";
-  readonly selection?: LocalSelection;
-  readonly pending: boolean;
-  readonly disabled: boolean;
-  readonly onSelect: (kind: "svg" | "wav") => Promise<void>;
-}
-
-function SelectionControl({
-  label,
-  kind,
-  selection,
-  pending,
-  disabled,
-  onSelect,
-}: SelectionControlProps) {
-  return (
-    <article class="source-card" data-testid={`${kind}-selection`}>
-      <div>
-        <h3>{label}</h3>
-        <p class="source-card__status">{selection?.status ?? "not selected"}</p>
-      </div>
-      <dl>
-        <div>
-          <dt>Name</dt>
-          <dd>{selection?.name ?? "—"}</dd>
-        </div>
-        <div>
-          <dt>Size</dt>
-          <dd>{selection ? `${selection.size} bytes` : "—"}</dd>
-        </div>
-      </dl>
-      <button type="button" disabled={disabled} onClick={() => void onSelect(kind)}>
-        {pending ? "Selecting…" : `Choose ${kind.toUpperCase()}`}
-      </button>
-    </article>
-  );
+function errorCode(error: unknown): string | null {
+  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : null;
 }
 
 export function App() {
