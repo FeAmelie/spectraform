@@ -27,6 +27,7 @@ export interface WebAudioPreviewSnapshot {
 }
 
 type AudioContextFactory = () => AudioContext;
+export const MAX_WAV_PREVIEW_BYTES = 256 * 1024 * 1024;
 
 function defaultAudioContextFactory(): AudioContext {
   return new AudioContext();
@@ -39,6 +40,7 @@ function validWavSelection(selection: LocalSelection): boolean {
     selection.schemaVersion === 1 &&
     Number.isSafeInteger(selection.size) &&
     selection.size > 0 &&
+    selection.size <= MAX_WAV_PREVIEW_BYTES &&
     receipt?.schemaVersion === DIGEST_RECEIPT_SCHEMA_VERSION &&
     receipt.handle === selection.handle &&
     receipt.kind === "wav" &&
@@ -124,9 +126,11 @@ export class WebAudioPreviewAdapter {
   async play(): Promise<WebAudioPreviewSnapshot> {
     const context = this.#requireContext();
     if (context.state === "suspended") await context.resume();
-    const offset = this.#clock.positionSeconds;
+    const position = this.#clock.positionSeconds;
+    const offset = position >= this.#clock.durationSeconds ? 0 : position;
     this.#tearDownSource();
     this.#startSource(offset);
+    if (offset !== position) this.#clock.seek(offset);
     this.#clock.play();
     return this.snapshot();
   }

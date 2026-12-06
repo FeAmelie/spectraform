@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 import { PlaybackClock } from "../../src/audio/PlaybackClock.ts";
-import { WebAudioPreviewAdapter } from "../../src/audio/WebAudioPreviewAdapter.ts";
+import {
+  MAX_WAV_PREVIEW_BYTES,
+  WebAudioPreviewAdapter,
+} from "../../src/audio/WebAudioPreviewAdapter.ts";
 import { MAX_LOCAL_ASSET_CHUNK_BYTES } from "../../src/platform/tauri/localAssetChunkCommand.ts";
 import type { LocalSelection, ProjectInvoker } from "../../src/platform/tauri/projectCommand.ts";
 import { createSyntheticAudio } from "../fixtures/generators/audio.ts";
@@ -153,9 +156,13 @@ test("receipt and chunk boundary failures reach zero decode calls and zero sourc
   const accepted = wavSelection(generated.wav);
   const cases = [
     "receipt_version",
+    "receipt_handle",
     "receipt_kind",
+    "receipt_digest",
+    "selection_limit",
     "chunk_version",
     "stale_handle",
+    "chunk_kind",
     "digest",
     "offset",
     "range",
@@ -168,8 +175,17 @@ test("receipt and chunk boundary failures reach zero decode calls and zero sourc
     if (mode === "receipt_version") {
       (selection.digestReceipt as { schemaVersion: number }).schemaVersion = 2;
     }
+    if (mode === "receipt_handle") {
+      (selection.digestReceipt as { handle: string }).handle = "wrong-receipt-handle";
+    }
     if (mode === "receipt_kind") {
       (selection.digestReceipt as { kind: string }).kind = "svg";
+    }
+    if (mode === "receipt_digest") {
+      (selection.digestReceipt as { sha256: string }).sha256 = "not-a-sha256";
+    }
+    if (mode === "selection_limit") {
+      (selection as { size: number }).size = MAX_WAV_PREVIEW_BYTES + 1;
     }
     const invoke: ProjectInvoker = async (_command, args) => {
       const request = args.request as Record<string, unknown>;
@@ -188,7 +204,7 @@ test("receipt and chunk boundary failures reach zero decode calls and zero sourc
       return {
         schemaVersion: mode === "chunk_version" ? 2 : 1,
         handle: mode === "stale_handle" ? "stale-handle" : request.handle,
-        kind: request.kind,
+        kind: mode === "chunk_kind" ? "svg" : request.kind,
         sha256: mode === "digest" ? "0".repeat(64) : request.sha256,
         offset: mode === "offset" ? Number(request.offset) + 1 : request.offset,
         totalSize: generated.wav.byteLength,
@@ -200,4 +216,23 @@ test("receipt and chunk boundary failures reach zero decode calls and zero sourc
     await assert.rejects(() => adapter.prepare(selection), mode);
     assert.deepEqual(harness.counts, { decode: 0, sources: 0 }, mode);
   }
+});
+
+test("play from the exact track end restarts the one-shot source and shared clock at zero", async () => {
+  const generated = createSyntheticAudio(0x3033, 48_000);
+  const clock = new PlaybackClock(() => 0);
+  const harness = audioHarness(1);
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  adapter.seek(1);
+
+  const snapshot = await adapter.play();
+
+  assert.equal(snapshot.state, "playing");
+  assert.equal(snapshot.positionSeconds, 0);
+  assert.deepEqual(harness.events, ["connect:1", "start:1:0.000"]);
 });
