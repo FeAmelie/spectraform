@@ -292,6 +292,7 @@ test("assembles generated WAV, drives shared-clock controls, and never exposes a
       const events: string[] = [];
       const requests: unknown[] = [];
       let sourceId = 0;
+      let latestSource: { onended: (() => void) | null } | undefined;
       class SyntheticAudioContext {
         state = "running";
         destination = {};
@@ -303,15 +304,17 @@ test("assembles generated WAV, drives shared-clock controls, and never exposes a
           sourceId += 1;
           const id = sourceId;
           events.push(`source:${id}`);
-          return {
+          const source = {
             buffer: null,
-            onended: null,
+            onended: null as (() => void) | null,
             connect: () => events.push(`connect:${id}`),
             disconnect: () => events.push(`disconnect:${id}`),
             start: (_when: number, offset: number) =>
               events.push(`start:${id}:${offset.toFixed(3)}`),
             stop: () => events.push(`stop:${id}`),
           };
+          latestSource = source;
+          return source;
         }
         async resume() {
           events.push("resume");
@@ -324,6 +327,7 @@ test("assembles generated WAV, drives shared-clock controls, and never exposes a
         AudioContext: SyntheticAudioContext,
         __AUDIO_EVENTS__: events,
         __AUDIO_REQUESTS__: requests,
+        __END_AUDIO_SOURCE__: () => latestSource?.onended?.(),
         __TAURI_INTERNALS__: {
           invoke: async (command: string, args: unknown) => {
             requests.push({ command, args });
@@ -404,6 +408,11 @@ test("assembles generated WAV, drives shared-clock controls, and never exposes a
   await expect(play).toBeEnabled();
 
   await play.click();
+  await expect
+    .poll(async () =>
+      Number((await page.getByTestId("audio-position").textContent())?.split(" ")[0]),
+    )
+    .toBeGreaterThan(0.05);
   await pause.click();
   let seed = 0x5eed_0003;
   for (let index = 0; index < 20; index += 1) {
@@ -419,6 +428,16 @@ test("assembles generated WAV, drives shared-clock controls, and never exposes a
   }
   await play.click();
   await seek.fill("1.750");
+  await page.evaluate(() =>
+    (
+      globalThis as typeof globalThis & {
+        __END_AUDIO_SOURCE__: () => void;
+      }
+    ).__END_AUDIO_SOURCE__(),
+  );
+  await expect(page.getByTestId("audio-position")).toContainText("0.000 / 4.000");
+  await expect(pause).toBeDisabled();
+  await play.click();
   await stop.click();
   await expect(page.getByTestId("audio-position")).toContainText("0.000 / 4.000");
 

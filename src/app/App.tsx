@@ -40,6 +40,17 @@ function RuntimeShell() {
   const [audioSnapshot, setAudioSnapshot] = useState<WebAudioPreviewSnapshot>(EMPTY_AUDIO_SNAPSHOT);
 
   useEffect(() => () => void audioPreview.dispose(), [audioPreview]);
+  useEffect(() => {
+    if (audioSnapshot.state !== "playing") return;
+    let frame = 0;
+    const refresh = () => {
+      const next = audioPreview.snapshot();
+      setAudioSnapshot(next);
+      if (next.state === "playing") frame = requestAnimationFrame(refresh);
+    };
+    frame = requestAnimationFrame(refresh);
+    return () => cancelAnimationFrame(frame);
+  }, [audioPreview, audioSnapshot.state]);
 
   if (shouldSimulateError) {
     throw new Error("Simulated local shell failure");
