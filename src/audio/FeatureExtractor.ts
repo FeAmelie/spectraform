@@ -22,9 +22,9 @@ export interface FeatureExtractorOptions {
 }
 
 export const DEFAULT_FEATURE_BANDS_V1: FeatureBandsV1 = Object.freeze({
-  low: Object.freeze({ minHz: 20, maxHz: 250 }),
-  mid: Object.freeze({ minHz: 250, maxHz: 2_000 }),
-  high: Object.freeze({ minHz: 2_000, maxHz: 8_000 }),
+  low: Object.freeze({ minHz: 35, maxHz: 180 }),
+  mid: Object.freeze({ minHz: 180, maxHz: 2_500 }),
+  high: Object.freeze({ minHz: 2_500, maxHz: 16_000 }),
 });
 
 const MINIMUM_FRAME_LENGTH = 32;

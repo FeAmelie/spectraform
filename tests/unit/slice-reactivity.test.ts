@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   bandDominanceDb,
+  DEFAULT_FEATURE_BANDS_V1,
   FeatureExtractor,
   type AudioFeaturesV1,
 } from "../../src/audio/FeatureExtractor.ts";
@@ -40,6 +41,21 @@ test("four generated signals activate the expected Low, Mid, High and RMS featur
   assert.ok(bandDominanceDb(mid.mid, mid.low, mid.high) >= 6);
   assert.ok(bandDominanceDb(high.high, high.low, high.mid) >= 6);
   assert.ok(Math.abs(rms.rms - 0.4 / Math.sqrt(2)) < 0.001);
+});
+
+test("audio-v1 default boundaries classify 180-250 Hz as Mid and 8-16 kHz as High", () => {
+  assert.deepEqual(DEFAULT_FEATURE_BANDS_V1, {
+    low: { minHz: 35, maxHz: 180 },
+    mid: { minHz: 180, maxHz: 2_500 },
+    high: { minHz: 2_500, maxHz: 16_000 },
+  });
+
+  const extractor = new FeatureExtractor({ sampleRateHz: SAMPLE_RATE });
+  const lowerMid = extractor.extract(sine(234.375));
+  const upperHigh = extractor.extract(sine(12_000));
+
+  assert.ok(bandDominanceDb(lowerMid.mid, lowerMid.low, lowerMid.high) >= 6);
+  assert.ok(bandDominanceDb(upperHigh.high, upperHigh.low, upperHigh.mid) >= 6);
 });
 
 test("every feature drives the overall mask and all three bounded roles", () => {
