@@ -1,9 +1,3 @@
-import type {
-  LocalSelection,
-  LocalSelectionContext,
-  LocalSelectionKind,
-} from "../../platform/tauri/projectCommand.ts";
-
 export const RECOVERY_GUIDANCE = Object.freeze({
   SVG_SELECTION_FAILED: "Choose the local SVG again.",
   SVG_IMPORT_REJECTED: "Choose a passive SVG without active or external content.",
@@ -38,10 +32,23 @@ export function createRecoveryIssue(code: RecoveryIssueCode): RecoveryIssue {
 }
 
 interface ImportPanelProps {
-  readonly selections: LocalSelectionContext;
-  readonly pendingKind: LocalSelectionKind | null;
+  readonly selections: ImportSelectionContext;
+  readonly pendingKind: ImportSelectionKind | null;
   readonly issue: RecoveryIssue | null;
   readonly onSelect: (kind: "svg" | "wav") => Promise<void>;
+}
+
+type ImportSelectionKind = "svg" | "wav";
+
+interface ImportSelectionView {
+  readonly name: string;
+  readonly size: number;
+  readonly status: string;
+}
+
+interface ImportSelectionContext {
+  readonly svg?: ImportSelectionView;
+  readonly wav?: ImportSelectionView;
 }
 
 export function ImportPanel({ selections, pendingKind, issue, onSelect }: ImportPanelProps) {
@@ -93,7 +100,7 @@ export function ImportPanel({ selections, pendingKind, issue, onSelect }: Import
 interface SelectionControlProps {
   readonly label: string;
   readonly kind: "svg" | "wav";
-  readonly selection?: LocalSelection;
+  readonly selection?: ImportSelectionView;
   readonly pending: boolean;
   readonly disabled: boolean;
   readonly onSelect: (kind: "svg" | "wav") => Promise<void>;

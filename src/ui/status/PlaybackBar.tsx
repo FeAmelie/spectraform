@@ -1,18 +1,35 @@
+import type { AudioFeaturesV1 } from "../../audio/FeatureExtractor.ts";
 import type { WebAudioPreviewSnapshot } from "../../audio/WebAudioPreviewAdapter.ts";
+import type { SliceMappingStateV1 } from "../../mapping/SliceMapping.ts";
+
+export interface SliceReactionView {
+  readonly features: AudioFeaturesV1;
+  readonly mapping: SliceMappingStateV1;
+  readonly dominantBand: "low" | "mid" | "high";
+  readonly frameColor: readonly [number, number, number];
+  readonly frameSignature: string;
+}
 
 interface PlaybackBarProps {
   readonly snapshot: WebAudioPreviewSnapshot;
+  readonly reaction: SliceReactionView | null;
   readonly onPlay: () => Promise<void>;
   readonly onPause: () => void;
   readonly onStop: () => void;
   readonly onSeek: (positionSeconds: number) => void;
 }
 
-export function PlaybackBar({ snapshot, onPlay, onPause, onStop, onSeek }: PlaybackBarProps) {
-  const reactionLevel =
-    snapshot.state === "playing"
-      ? Math.max(0.08, Math.abs(Math.sin(snapshot.positionSeconds * Math.PI * 3)))
-      : 0;
+export function PlaybackBar({
+  snapshot,
+  reaction,
+  onPlay,
+  onPause,
+  onStop,
+  onSeek,
+}: PlaybackBarProps) {
+  const isReacting = snapshot.state === "playing" && reaction !== null;
+  const reactionLevel = isReacting ? reaction.mapping.overallMask : 0;
+  const frameColor = reaction?.frameColor ?? ([142, 113, 255] as const);
 
   return (
     <section class="playback-bar" aria-labelledby="playback-title" data-testid="audio-controls">
@@ -54,10 +71,20 @@ export function PlaybackBar({ snapshot, onPlay, onPause, onStop, onSeek }: Playb
       <output
         class="playback-bar__reaction"
         data-testid="visible-reaction"
-        data-active={snapshot.state === "playing" ? "true" : "false"}
-        aria-label={snapshot.state === "playing" ? "Audio reaction active" : "Audio reaction idle"}
+        data-active={isReacting ? "true" : "false"}
+        data-dominant-band={reaction?.dominantBand ?? "none"}
+        data-frame-signature={reaction?.frameSignature ?? "none"}
+        data-low={reaction?.features.low.toFixed(6) ?? "0.000000"}
+        data-mid={reaction?.features.mid.toFixed(6) ?? "0.000000"}
+        data-high={reaction?.features.high.toFixed(6) ?? "0.000000"}
+        aria-label={isReacting ? "Audio reaction active" : "Audio reaction idle"}
       >
-        <span style={{ transform: `scaleX(${reactionLevel.toFixed(3)})` }} />
+        <span
+          style={{
+            transform: `scaleX(${reactionLevel.toFixed(6)})`,
+            background: `rgb(${frameColor.join(" ")})`,
+          }}
+        />
       </output>
     </section>
   );

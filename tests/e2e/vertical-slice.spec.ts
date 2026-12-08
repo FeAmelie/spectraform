@@ -54,6 +54,40 @@ test("keyboard and mouse complete the built local slice and show a visible react
   expect(JSON.stringify(evidence.requests)).not.toMatch(/path|File|fetch/u);
 });
 
+test("generated low and high signals produce distinct reactive RenderGraph output", async ({
+  browser,
+}) => {
+  const results: Array<{ band: string | null; signature: string | null; background: string }> = [];
+  for (const frequencyHz of [93.75, 12_000]) {
+    const context = await browser.newContext();
+    const signalPage = await context.newPage();
+    await signalPage.route("**/*", async (route) => {
+      const hostname = new URL(route.request().url()).hostname;
+      if (["127.0.0.1", "localhost"].includes(hostname)) await route.continue();
+      else await route.abort("blockedbyclient");
+    });
+    await installHarness(signalPage, "happy", frequencyHz);
+    await signalPage.goto(webUrl);
+    await signalPage.getByRole("button", { name: "Choose WAV" }).click();
+    await signalPage.getByRole("button", { name: "Play" }).click();
+    const reaction = signalPage.getByTestId("visible-reaction");
+    await expect(reaction).toHaveAttribute("data-active", "true");
+    results.push({
+      band: await reaction.getAttribute("data-dominant-band"),
+      signature: await reaction.getAttribute("data-frame-signature"),
+      background: await reaction
+        .locator("span")
+        .evaluate((element) => getComputedStyle(element).backgroundColor),
+    });
+    await context.close();
+  }
+
+  expect(results[0]?.band).toBe("low");
+  expect(results[1]?.band).toBe("high");
+  expect(results[0]?.signature).not.toBe(results[1]?.signature);
+  expect(results[0]?.background).not.toBe(results[1]?.background);
+});
+
 const ERROR_CASES = Object.freeze([
   ["svg-selection", "SVG_SELECTION_FAILED", "svg"],
   ["svg-rejected", "SVG_IMPORT_REJECTED", "svg"],
@@ -96,10 +130,31 @@ test("all eight stable errors show exactly one correction and keep the last vali
       await page.getByRole("button", { name: "Play" }).click();
     } else {
       await page.getByRole("button", { name: "Play" }).click();
+      await expect
+        .poll(async () =>
+          Number((await page.getByTestId("audio-position").textContent())?.split(" ")[0]),
+        )
+        .toBeGreaterThan(0.03);
+      const beforeFailedSeek = Number(
+        (await page.getByTestId("audio-position").textContent())?.split(" ")[0],
+      );
       await page.getByRole("slider", { name: "Seek" }).fill("0.500");
+      await assertRecovery(page, code);
+      await expect(page.getByTestId("visible-reaction")).toHaveAttribute("data-active", "true");
+      await expect(page.getByRole("button", { name: "Pause" })).toBeEnabled();
+      await expect
+        .poll(async () =>
+          Number((await page.getByTestId("audio-position").textContent())?.split(" ")[0]),
+        )
+        .toBeGreaterThan(beforeFailedSeek);
+      const events = await page.evaluate(
+        () => (globalThis as typeof globalThis & { __SLICE_EVENTS__: string[] }).__SLICE_EVENTS__,
+      );
+      expect(events.filter((event) => event === "source")).toHaveLength(2);
+      expect(events.filter((event) => event.startsWith("start:"))).toHaveLength(2);
     }
 
-    await assertRecovery(page, code);
+    if (action !== "seek") await assertRecovery(page, code);
     await expect(page.getByTestId("wav-selection")).toContainText("generated-48khz.wav");
     await expect(page.getByRole("button", { name: "Play" })).toBeEnabled();
   }
@@ -111,13 +166,18 @@ async function assertRecovery(page: Page, code: RecoveryIssueCode): Promise<void
   await expect(page.getByTestId("recovery-correction")).toHaveCount(1);
 }
 
-async function installHarness(page: Page, scenario: string): Promise<void> {
+async function installHarness(
+  page: Page,
+  scenario: string,
+  signalFrequencyHz?: number,
+): Promise<void> {
   const svgSources = [safeSvg, rejectedSvg];
   const svgDigests = svgSources.map((source) =>
     createHash("sha256").update(new TextEncoder().encode(source)).digest("hex"),
   );
-  const wavBytes = [...generatedWav.wav];
-  const wavDigest = createHash("sha256").update(generatedWav.wav).digest("hex");
+  const wav = signalFrequencyHz ? createToneWav(signalFrequencyHz) : generatedWav.wav;
+  const wavBytes = [...wav];
+  const wavDigest = createHash("sha256").update(wav).digest("hex");
 
   await page.addInitScript(
     ({ activeScenario, sources, digests, bytes, digest }) => {
@@ -293,4 +353,33 @@ async function installHarness(page: Page, scenario: string): Promise<void> {
       digest: wavDigest,
     },
   );
+}
+
+function createToneWav(frequencyHz: number, sampleRateHz = 48_000): Uint8Array {
+  const sampleCount = 4096;
+  const bytes = new Uint8Array(44 + sampleCount * 2);
+  const view = new DataView(bytes.buffer);
+  const writeAscii = (offset: number, value: string): void => {
+    for (let index = 0; index < value.length; index += 1) {
+      view.setUint8(offset + index, value.charCodeAt(index));
+    }
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, bytes.length - 8, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRateHz, true);
+  view.setUint32(28, sampleRateHz * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, sampleCount * 2, true);
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sample = Math.sin((2 * Math.PI * frequencyHz * index) / sampleRateHz) * 0.8;
+    view.setInt16(44 + index * 2, Math.round(sample * 0x7fff), true);
+  }
+  return bytes;
 }
