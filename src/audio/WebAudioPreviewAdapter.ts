@@ -149,11 +149,31 @@ export class WebAudioPreviewAdapter {
 
   seek(positionSeconds: number): WebAudioPreviewSnapshot {
     const wasPlaying = this.#clock.state === "playing";
-    this.#clock.seek(positionSeconds);
-    if (wasPlaying) {
-      const offset = this.#clock.positionSeconds;
+    if (!wasPlaying) {
+      this.#clock.seek(positionSeconds);
+      return this.snapshot();
+    }
+
+    if (!Number.isFinite(positionSeconds) || positionSeconds < 0) {
+      throw new RangeError("positionSeconds must be finite and non-negative");
+    }
+    const previousPosition = this.#clock.positionSeconds;
+    const nextPosition = Math.min(positionSeconds, this.#clock.durationSeconds);
+    this.#tearDownSource();
+    try {
+      this.#startSource(nextPosition);
+      this.#clock.seek(nextPosition);
+    } catch (error) {
       this.#tearDownSource();
-      this.#startSource(offset);
+      this.#clock.seek(previousPosition);
+      try {
+        this.#startSource(previousPosition);
+      } catch {
+        this.#tearDownSource();
+        this.#clock.pause();
+        this.#clock.seek(previousPosition);
+      }
+      throw error;
     }
     return this.snapshot();
   }

@@ -34,7 +34,7 @@ interface AudioHarness {
   readonly counts: { decode: number; sources: number };
 }
 
-function audioHarness(duration = 4): AudioHarness {
+function audioHarness(duration = 4, failStartIds: ReadonlySet<number> = new Set()): AudioHarness {
   const events: string[] = [];
   const counts = { decode: 0, sources: 0 };
   const destination = {} as AudioDestinationNode;
@@ -55,7 +55,13 @@ function audioHarness(duration = 4): AudioHarness {
           assert.equal(target, destination);
           events.push(`connect:${id}`);
         },
-        start: (_when: number, offset: number) => events.push(`start:${id}:${offset.toFixed(3)}`),
+        start: (_when: number, offset: number) => {
+          if (failStartIds.has(id)) {
+            events.push(`start-failed:${id}:${offset.toFixed(3)}`);
+            throw new Error(`source ${id} replacement failed`);
+          }
+          events.push(`start:${id}:${offset.toFixed(3)}`);
+        },
         stop: () => events.push(`stop:${id}`),
         disconnect: () => events.push(`disconnect:${id}`),
       } as unknown as AudioBufferSourceNode;
@@ -149,6 +155,42 @@ test("pause, resume, seek and stop replace one-shot sources around the shared cl
     "disconnect:3",
   ]);
   assert.equal(clock.positionSeconds, 0);
+});
+
+test("failed playing seek restores the last valid source, clock state and position", async () => {
+  let now = 0;
+  const generated = createSyntheticAudio(0x3014, 48_000 * 4);
+  const clock = new PlaybackClock(() => now);
+  const harness = audioHarness(4, new Set([2]));
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  await adapter.play();
+  now = 0.5;
+
+  assert.throws(() => adapter.seek(2.25), /source 2 replacement failed/);
+  const restored = adapter.snapshot();
+  assert.equal(restored.state, "playing");
+  assert.ok(Math.abs(restored.positionSeconds - 0.5) <= 0.01);
+  assert.deepEqual(harness.events, [
+    "connect:1",
+    "start:1:0.000",
+    "stop:1",
+    "disconnect:1",
+    "connect:2",
+    "start-failed:2:2.250",
+    "stop:2",
+    "disconnect:2",
+    "connect:3",
+    "start:3:0.500",
+  ]);
+
+  now = 0.75;
+  assert.ok(Math.abs(adapter.snapshot().positionSeconds - 0.75) <= 0.01);
+  adapter.stop();
 });
 
 test("receipt and chunk boundary failures reach zero decode calls and zero source starts", async () => {
