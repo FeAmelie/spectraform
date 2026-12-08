@@ -34,9 +34,16 @@ interface AudioHarness {
   readonly counts: { decode: number; sources: number };
 }
 
-function audioHarness(duration = 4): AudioHarness {
+interface AudioFailurePlan {
+  readonly create?: ReadonlySet<number>;
+  readonly connect?: ReadonlySet<number>;
+  readonly start?: ReadonlySet<number>;
+}
+
+function audioHarness(duration = 4, failures: AudioFailurePlan = {}): AudioHarness {
   const events: string[] = [];
   const counts = { decode: 0, sources: 0 };
+  let sourceAttempts = 0;
   const destination = {} as AudioDestinationNode;
   const context = {
     state: "running",
@@ -46,16 +53,30 @@ function audioHarness(duration = 4): AudioHarness {
       return { duration, sampleRate: 48_000 } as AudioBuffer;
     },
     createBufferSource: () => {
+      const id = ++sourceAttempts;
+      if (failures.create?.has(id)) {
+        events.push(`create-failed:${id}`);
+        throw new Error(`source ${id} creation failed`);
+      }
       counts.sources += 1;
-      const id = counts.sources;
       return {
         buffer: null,
         onended: null,
         connect: (target: AudioNode) => {
           assert.equal(target, destination);
+          if (failures.connect?.has(id)) {
+            events.push(`connect-failed:${id}`);
+            throw new Error(`source ${id} connection failed`);
+          }
           events.push(`connect:${id}`);
         },
-        start: (_when: number, offset: number) => events.push(`start:${id}:${offset.toFixed(3)}`),
+        start: (_when: number, offset: number) => {
+          if (failures.start?.has(id)) {
+            events.push(`start-failed:${id}:${offset.toFixed(3)}`);
+            throw new Error(`source ${id} replacement failed`);
+          }
+          events.push(`start:${id}:${offset.toFixed(3)}`);
+        },
         stop: () => events.push(`stop:${id}`),
         disconnect: () => events.push(`disconnect:${id}`),
       } as unknown as AudioBufferSourceNode;
@@ -149,6 +170,136 @@ test("pause, resume, seek and stop replace one-shot sources around the shared cl
     "disconnect:3",
   ]);
   assert.equal(clock.positionSeconds, 0);
+});
+
+test("failed playing seek restores the last valid source, clock state and position", async () => {
+  let now = 0;
+  const generated = createSyntheticAudio(0x3014, 48_000 * 4);
+  const clock = new PlaybackClock(() => now);
+  const harness = audioHarness(4, { start: new Set([2]) });
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  await adapter.play();
+  now = 0.5;
+
+  assert.throws(() => adapter.seek(2.25), /source 2 replacement failed/);
+  const restored = adapter.snapshot();
+  assert.equal(restored.state, "playing");
+  assert.ok(Math.abs(restored.positionSeconds - 0.5) <= 0.01);
+  assert.deepEqual(harness.events, [
+    "connect:1",
+    "start:1:0.000",
+    "stop:1",
+    "disconnect:1",
+    "connect:2",
+    "start-failed:2:2.250",
+    "stop:2",
+    "disconnect:2",
+    "connect:3",
+    "start:3:0.500",
+  ]);
+
+  now = 0.75;
+  assert.ok(Math.abs(adapter.snapshot().positionSeconds - 0.75) <= 0.01);
+  adapter.stop();
+});
+
+test("createBufferSource failure restores playback without an unreachable source", async () => {
+  let now = 0;
+  const generated = createSyntheticAudio(0x3015, 48_000 * 4);
+  const clock = new PlaybackClock(() => now);
+  const harness = audioHarness(4, { create: new Set([2]) });
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  await adapter.play();
+  now = 0.5;
+
+  assert.throws(() => adapter.seek(2.25), /source 2 creation failed/);
+  assert.equal(adapter.snapshot().state, "playing");
+  assert.ok(Math.abs(adapter.snapshot().positionSeconds - 0.5) <= 0.01);
+  assert.deepEqual(harness.events, [
+    "connect:1",
+    "start:1:0.000",
+    "stop:1",
+    "disconnect:1",
+    "create-failed:2",
+    "connect:3",
+    "start:3:0.500",
+  ]);
+  adapter.stop();
+});
+
+test("connect failure cleans the reachable replacement exactly once and restores playback", async () => {
+  let now = 0;
+  const generated = createSyntheticAudio(0x3016, 48_000 * 4);
+  const clock = new PlaybackClock(() => now);
+  const harness = audioHarness(4, { connect: new Set([2]) });
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  await adapter.play();
+  now = 0.5;
+
+  assert.throws(() => adapter.seek(2.25), /source 2 connection failed/);
+  assert.equal(adapter.snapshot().state, "playing");
+  assert.ok(Math.abs(adapter.snapshot().positionSeconds - 0.5) <= 0.01);
+  assert.deepEqual(harness.events, [
+    "connect:1",
+    "start:1:0.000",
+    "stop:1",
+    "disconnect:1",
+    "connect-failed:2",
+    "stop:2",
+    "disconnect:2",
+    "connect:3",
+    "start:3:0.500",
+  ]);
+  adapter.stop();
+});
+
+test("double replacement failure pauses at the last valid position with exact cleanup", async () => {
+  let now = 0;
+  const generated = createSyntheticAudio(0x3017, 48_000 * 4);
+  const clock = new PlaybackClock(() => now);
+  const harness = audioHarness(4, { start: new Set([2, 3]) });
+  const adapter = new WebAudioPreviewAdapter(
+    clock,
+    chunkInvoker(generated.wav, []),
+    () => harness.context,
+  );
+  await adapter.prepare(wavSelection(generated.wav));
+  await adapter.play();
+  now = 0.5;
+
+  assert.throws(() => adapter.seek(2.25), /source 2 replacement failed/);
+  const snapshot = adapter.snapshot();
+  assert.equal(snapshot.state, "paused");
+  assert.ok(Math.abs(snapshot.positionSeconds - 0.5) <= 0.01);
+  assert.deepEqual(harness.events, [
+    "connect:1",
+    "start:1:0.000",
+    "stop:1",
+    "disconnect:1",
+    "connect:2",
+    "start-failed:2:2.250",
+    "stop:2",
+    "disconnect:2",
+    "connect:3",
+    "start-failed:3:0.500",
+    "stop:3",
+    "disconnect:3",
+  ]);
 });
 
 test("receipt and chunk boundary failures reach zero decode calls and zero source starts", async () => {
