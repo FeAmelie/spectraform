@@ -195,15 +195,20 @@ export class WebAudioPreviewAdapter {
   #startSource(offsetSeconds: number): void {
     const context = this.#requireContext();
     const source = context.createBufferSource();
+    this.#source = source;
     source.buffer = this.#buffer!;
-    source.connect(context.destination);
     source.onended = () => {
       if (this.#source !== source) return;
       this.#source = undefined;
       this.#clock.stop();
     };
-    this.#source = source;
-    source.start(0, Math.min(offsetSeconds, this.#clock.durationSeconds));
+    try {
+      source.connect(context.destination);
+      source.start(0, Math.min(offsetSeconds, this.#clock.durationSeconds));
+    } catch (error) {
+      this.#tearDownSource();
+      throw error;
+    }
   }
 
   #tearDownSource(): void {
