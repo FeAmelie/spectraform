@@ -49,4 +49,9 @@ test("native process construction is shell-free, timeout-bounded, and allowlist-
   assert.match(jobSource, /"-n"\.into\(\)/);
   assert.doesNotMatch(jobSource, /"-y"\.into\(\)/);
   assert.doesNotMatch(libSource, /commands::encoder::/);
+  assert.match(libSource, /commands::review_export::begin_review_export_v1/);
+  assert.match(libSource, /commands::review_export::write_review_frame_v1/);
+  assert.match(libSource, /commands::review_export::finalize_review_export_v1/);
+  assert.match(libSource, /commands::review_export::cancel_review_export_v1/);
+  assert.doesNotMatch(libSource, /execute_encoder_job|validate_encoder_job/);
 });

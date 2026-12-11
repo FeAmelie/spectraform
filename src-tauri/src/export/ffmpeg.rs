@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -13,6 +13,7 @@ pub const MINIMUM_FFMPEG_VERSION: FfmpegVersion = FfmpegVersion {
     patch: 2,
 };
 const MAX_VERSION_OUTPUT_BYTES: u64 = 64 * 1024;
+const MAX_COMMAND_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
@@ -161,10 +162,27 @@ fn parse_ffmpeg_version(output: &str) -> Option<FfmpegVersion> {
     })
 }
 
-struct ProcessOutput {
-    status: ExitStatus,
-    stdout: String,
-    stderr: String,
+pub(crate) struct ProcessOutput {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+pub(crate) fn tool_is_available(program: &OsStr, version_flag: &str) -> bool {
+    run_with_timeout(program, &[version_flag], Duration::from_secs(2))
+        .is_ok_and(|output| output.status.success())
+}
+
+pub(crate) fn run_allowlisted(
+    program: &OsStr,
+    arguments: &[OsString],
+    timeout: Duration,
+) -> io::Result<ProcessOutput> {
+    run_command(
+        Command::new(program).args(arguments),
+        timeout,
+        MAX_COMMAND_OUTPUT_BYTES,
+    )
 }
 
 fn run_with_timeout(
@@ -172,16 +190,48 @@ fn run_with_timeout(
     arguments: &[&str],
     timeout: Duration,
 ) -> io::Result<ProcessOutput> {
-    let mut child = Command::new(program)
-        .args(arguments)
+    run_command(
+        Command::new(program).args(arguments),
+        timeout,
+        MAX_VERSION_OUTPUT_BYTES,
+    )
+}
+
+fn run_command(
+    command: &mut Command,
+    timeout: Duration,
+    output_limit: u64,
+) -> io::Result<ProcessOutput> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("stdout pipe unavailable"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("stderr pipe unavailable"))?;
+    let stdout_reader = thread::spawn(move || read_bounded(stdout, output_limit));
+    let stderr_reader = thread::spawn(move || read_bounded(stderr, output_limit));
+    let status = wait_for_child(&mut child, timeout).and_then(|()| child.wait());
+    let stdout = join_reader(stdout_reader)?;
+    let stderr = join_reader(stderr_reader)?;
+    Ok(ProcessOutput {
+        status: status?,
+        stdout,
+        stderr,
+    })
+}
+
+fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(status) = child.try_wait()? {
-            return collect_output(child, status);
+        if child.try_wait()?.is_some() {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             child.kill()?;
@@ -195,24 +245,22 @@ fn run_with_timeout(
     }
 }
 
-fn collect_output(mut child: Child, status: ExitStatus) -> io::Result<ProcessOutput> {
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(stream) = child.stdout.take() {
-        stream
-            .take(MAX_VERSION_OUTPUT_BYTES)
-            .read_to_string(&mut stdout)?;
+fn read_bounded(stream: impl Read, output_limit: u64) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    stream.take(output_limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > output_limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process output exceeded the bounded capture limit",
+        ));
     }
-    if let Some(stream) = child.stderr.take() {
-        stream
-            .take(MAX_VERSION_OUTPUT_BYTES)
-            .read_to_string(&mut stderr)?;
-    }
-    Ok(ProcessOutput {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn join_reader(reader: thread::JoinHandle<io::Result<String>>) -> io::Result<String> {
+    reader
+        .join()
+        .map_err(|_| io::Error::other("process output reader failed"))?
 }
 
 #[cfg(test)]
