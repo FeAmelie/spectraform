@@ -6,6 +6,20 @@ export const ENCODER_FRAMERATES = [24, 25, 30, 50, 60] as const;
 export type EncoderCodec = (typeof ENCODER_CODECS)[number];
 export type EncoderFramerate = (typeof ENCODER_FRAMERATES)[number];
 
+export const REVIEW_EXPORT_OPTION_VERSION = 1 as const;
+export const REVIEW_EXPORT_CONTAINERS = ["mp4", "webm", "mov"] as const;
+export type ReviewExportContainer = (typeof REVIEW_EXPORT_CONTAINERS)[number];
+
+/** Safe UI-owned export options. File authority remains exclusively in opaque native handles. */
+export interface ReviewExportOptionsV1 {
+  readonly optionVersion: typeof REVIEW_EXPORT_OPTION_VERSION;
+  readonly container: ReviewExportContainer;
+  readonly width: number;
+  readonly height: number;
+  readonly fpsNumerator: EncoderFramerate;
+  readonly fpsDenominator: 1;
+}
+
 export interface EncoderJobV1 {
   readonly encoderJobVersion: typeof ENCODER_JOB_VERSION;
   readonly codec: EncoderCodec;
@@ -110,6 +124,38 @@ export function validateEncoderJob(value: unknown): EncoderJobV1 {
   }
 
   return Object.freeze(value as unknown as EncoderJobV1);
+}
+
+export function validateReviewExportOptions(value: unknown): ReviewExportOptionsV1 {
+  if (!isRecord(value)) {
+    throw new EncoderJobValidationError("invalid_job", "Review export options must be an object");
+  }
+  const keys = new Set([
+    "optionVersion",
+    "container",
+    "width",
+    "height",
+    "fpsNumerator",
+    "fpsDenominator",
+  ]);
+  if (Object.keys(value).some((key) => !keys.has(key))) {
+    throw new EncoderJobValidationError("unknown_argument", "Unknown review export option");
+  }
+  if (value.optionVersion !== REVIEW_EXPORT_OPTION_VERSION) {
+    throw new EncoderJobValidationError("unsupported_version", "Unsupported review export options");
+  }
+  if (!REVIEW_EXPORT_CONTAINERS.includes(value.container as ReviewExportContainer)) {
+    throw new EncoderJobValidationError("unsupported_codec", "Unsupported review container");
+  }
+  assertDimension(value.width, "width");
+  assertDimension(value.height, "height");
+  if (!ENCODER_FRAMERATES.includes(value.fpsNumerator as EncoderFramerate)) {
+    throw new EncoderJobValidationError("unsupported_framerate", "Unsupported review framerate");
+  }
+  if (value.fpsDenominator !== 1) {
+    throw new EncoderJobValidationError("unsupported_framerate", "Unsupported FPS denominator");
+  }
+  return Object.freeze(value as unknown as ReviewExportOptionsV1);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

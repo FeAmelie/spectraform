@@ -345,6 +345,72 @@ h1 {
   margin: 0;
 }
 
+.export-panel {
+  display: grid;
+  gap: 1rem;
+  margin: 1rem 0;
+  padding: 1.25rem;
+  border: 1px solid #302a42;
+  border-radius: 0.8rem;
+  background: #100d18;
+}
+
+.export-panel h2,
+.export-panel p {
+  margin: 0.2rem 0;
+}
+
+.export-panel__options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.export-panel__options label,
+.export-panel__target {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.export-panel select,
+.export-panel button {
+  min-height: 2.75rem;
+}
+
+.export-panel__target {
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  padding: 0.75rem;
+  border: 1px solid #2d2936;
+  border-radius: 0.6rem;
+}
+
+.export-panel__progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.export-panel__progress progress {
+  width: 100%;
+}
+
+.export-panel__manifest {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.export-panel__manifest div {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+}
+
+.export-panel__manifest dd {
+  margin: 0;
+}
+
 .error-state {
   width: min(100% - 2rem, 48rem);
   margin: 10vh auto;
@@ -382,6 +448,11 @@ h1 {
 
   .playback-bar__reaction {
     grid-column: 1;
+  }
+
+  .export-panel__options,
+  .export-panel__target {
+    grid-template-columns: 1fr;
   }
 }
 
