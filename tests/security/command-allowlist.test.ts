@@ -20,6 +20,10 @@ test("the Rust invoke handler preserves the reviewed v1 command allowlist", asyn
     "commands::local_asset_chunk::read_local_asset_chunk_command",
     "commands::local_selection::register_local_selection",
     "commands::project::load_project_snapshot",
+    "commands::review_export::begin_review_export_v1",
+    "commands::review_export::write_review_frame_v1",
+    "commands::review_export::finalize_review_export_v1",
+    "commands::review_export::cancel_review_export_v1",
   ]);
   assert.doesNotMatch(handler, /shell|http|network|download|upload|open_url/i);
 });

@@ -11,6 +11,72 @@ pub const ALLOWED_FRAMERATES: [u16; 5] = [24, 25, 30, 50, 60];
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum ReviewContainer {
+    Mp4,
+    Webm,
+    Mov,
+}
+
+impl ReviewContainer {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Webm => "webm",
+            Self::Mov => "mov",
+        }
+    }
+}
+
+pub struct ReviewExportArgumentSpec<'a> {
+    pub frame_pattern: &'a Path,
+    pub audio_input: &'a Path,
+    pub output: &'a Path,
+    pub width: u32,
+    pub height: u32,
+    pub fps_numerator: u32,
+    pub fps_denominator: u32,
+    pub container: ReviewContainer,
+}
+
+pub fn review_export_arguments(spec: ReviewExportArgumentSpec<'_>) -> Vec<OsString> {
+    let (video_codec, pixel_format, audio_codec) = match spec.container {
+        ReviewContainer::Mp4 => ("libx264", "yuv420p", "aac"),
+        ReviewContainer::Webm => ("libvpx-vp9", "yuv420p", "libopus"),
+        ReviewContainer::Mov => ("prores_ks", "yuv422p10le", "pcm_s16le"),
+    };
+    vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-n".into(),
+        "-framerate".into(),
+        format!("{}/{}", spec.fps_numerator, spec.fps_denominator).into(),
+        "-start_number".into(),
+        "0".into(),
+        "-i".into(),
+        spec.frame_pattern.as_os_str().to_os_string(),
+        "-i".into(),
+        spec.audio_input.as_os_str().to_os_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "1:a:0".into(),
+        "-c:v".into(),
+        video_codec.into(),
+        "-s:v".into(),
+        format!("{}x{}", spec.width, spec.height).into(),
+        "-pix_fmt".into(),
+        pixel_format.into(),
+        "-c:a".into(),
+        audio_codec.into(),
+        "-shortest".into(),
+        spec.output.as_os_str().to_os_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum EncoderCodec {
     H264,
     Vp9,
