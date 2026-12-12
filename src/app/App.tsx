@@ -35,6 +35,12 @@ import { AppStatus } from "../ui/status/AppStatus";
 import { PlaybackBar, type SliceReactionView } from "../ui/status/PlaybackBar.tsx";
 import { RenderGraph } from "../visual/RenderGraph.ts";
 import { RuntimeContextStore } from "./runtime/RuntimeContextStore.ts";
+import {
+  createReviewExport,
+  type ExportManifestV1,
+  type ReviewExportProgress,
+} from "../export/ReviewExport.ts";
+import { ExportPanel, type ReviewExportOptions } from "../ui/export/ExportPanel.tsx";
 
 const EMPTY_AUDIO_SNAPSHOT: WebAudioPreviewSnapshot = Object.freeze({
   state: "stopped",
@@ -57,6 +63,10 @@ function RuntimeShell() {
   const [sliceMapping] = useState(() => new SliceMapping());
   const [renderGraph] = useState(() => new RenderGraph());
   const [reaction, setReaction] = useState<SliceReactionView | null>(null);
+  const [exportPending, setExportPending] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ReviewExportProgress | null>(null);
+  const [exportManifest, setExportManifest] = useState<ExportManifestV1 | null>(null);
+  const [exportError, setExportError] = useState<string | undefined>();
 
   useEffect(() => () => void audioPreview.dispose(), [audioPreview]);
   useEffect(() => {
@@ -109,6 +119,53 @@ function RuntimeShell() {
     }
   }
 
+  async function chooseExportTarget(): Promise<boolean> {
+    setExportError(undefined);
+    try {
+      const next = await selectOneLocalFile("export_target", selections);
+      setSelections(next);
+      return next !== selections;
+    } catch (error) {
+      setExportError(errorCode(error) ?? "target_selection_failed");
+      return false;
+    }
+  }
+
+  async function exportReview(options: ReviewExportOptions) {
+    if (!selections.wav || !selections.exportTarget || !reaction) {
+      setExportError("missing_wav_or_target");
+      return;
+    }
+    setExportPending(true);
+    setExportError(undefined);
+    setExportManifest(null);
+    setExportProgress(null);
+    try {
+      const manifest = await createReviewExport(
+        {
+          optionVersion: 1,
+          container: options.container,
+          width: options.width,
+          height: options.height,
+          fpsNumerator: options.fps,
+          fpsDenominator: 1,
+          wavHandle: selections.wav.handle,
+          exportTargetHandle: selections.exportTarget.handle,
+        },
+        {
+          renderGraph,
+          features: reaction.features,
+          onProgress: setExportProgress,
+        },
+      );
+      setExportManifest(manifest);
+    } catch (error) {
+      setExportError(errorCode(error) ?? "review_export_failed");
+    } finally {
+      setExportPending(false);
+    }
+  }
+
   function pauseAudio() {
     setAudioSnapshot(audioPreview.pause());
   }
@@ -157,6 +214,17 @@ function RuntimeShell() {
         onPause={pauseAudio}
         onStop={stopAudio}
         onSeek={seekAudio}
+      />
+
+      <ExportPanel
+        targetName={selections.exportTarget?.name ?? null}
+        ready={Boolean(selections.wav && reaction)}
+        pending={exportPending}
+        progress={exportProgress}
+        manifest={exportManifest}
+        errorCode={exportError}
+        onChooseTarget={chooseExportTarget}
+        onExport={exportReview}
       />
 
       <Stage svgDocument={svgDocument} />
