@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 const reviewedCommandPaths = [
   "commands::foundation::foundation_status",
   "commands::foundation::set_fullscreen",
+  "commands::local_asset_chunk::read_local_asset_chunk_command",
+  "commands::local_selection::register_local_selection",
   "commands::project::load_project_snapshot",
+  "commands::review_export::begin_review_export_v1",
+  "commands::review_export::write_review_frame_v1",
+  "commands::review_export::finalize_review_export_v1",
+  "commands::review_export::cancel_review_export_v1",
 ] as const;
 const reviewedBasePermissions = [
   "core:default",
