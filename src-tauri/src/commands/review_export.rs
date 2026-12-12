@@ -341,19 +341,9 @@ fn begin_with_paths_and_capability(
         ".spectraform-review-{}-{id:016x}",
         std::process::id()
     ));
-    fs::create_dir(&temporary_directory).map_err(|_| ReviewExportError::IoFailure {
+    create_private_directory(&temporary_directory).map_err(|_| ReviewExportError::IoFailure {
         stage: "create_private_session",
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::set_permissions(&temporary_directory, fs::Permissions::from_mode(0o700)).is_err() {
-            let _ = fs::remove_dir_all(&temporary_directory);
-            return Err(ReviewExportError::IoFailure {
-                stage: "secure_private_session",
-            });
-        }
-    }
     let temporary_output =
         temporary_directory.join(format!("encoded.{}", request.container.extension()));
     let temporary_directory_handle = File::open(&temporary_directory).map_err(|_| {
@@ -485,11 +475,14 @@ fn finalize_session(session: &ReviewSession) -> Result<ExportManifest, ReviewExp
         fps_denominator: session.fps_denominator,
         container: session.container,
     });
+    validate_session_authority(session)?;
     let encoded = ffmpeg::run_allowlisted(OsStr::new("ffmpeg"), &arguments, PROCESS_TIMEOUT)
         .map_err(|_| ReviewExportError::EncoderFailure)?;
+    validate_session_authority(session)?;
     if !encoded.status.success() || !session.temporary_output.is_file() {
         return Err(ReviewExportError::EncoderFailure);
     }
+    validate_session_authority(session)?;
     let verification = verify_media(session)?;
     validate_session_authority(session)?;
     fs::hard_link(&session.temporary_output, &session.target_path).map_err(|error| {
@@ -515,6 +508,7 @@ fn finalize_session(session: &ReviewSession) -> Result<ExportManifest, ReviewExp
 }
 
 fn verify_media(session: &ReviewSession) -> Result<ExportVerification, ReviewExportError> {
+    validate_session_authority(session)?;
     let probe_arguments: Vec<OsString> = [
         "-v",
         "error",
@@ -537,6 +531,7 @@ fn verify_media(session: &ReviewSession) -> Result<ExportVerification, ReviewExp
         Duration::from_secs(20),
     )
     .map_err(|_| ReviewExportError::ProbeFailure)?;
+    validate_session_authority(session)?;
     if !probed.status.success() {
         return Err(ReviewExportError::ProbeFailure);
     }
@@ -560,8 +555,10 @@ fn verify_media(session: &ReviewSession) -> Result<ExportVerification, ReviewExp
         ))
         .chain(["-f", "null", "-"].into_iter().map(Into::into))
         .collect();
+    validate_session_authority(session)?;
     let decoded = ffmpeg::run_allowlisted(OsStr::new("ffmpeg"), &decode_arguments, PROCESS_TIMEOUT)
         .map_err(|_| ReviewExportError::DecodeFailure)?;
+    validate_session_authority(session)?;
     if !decoded.status.success() {
         return Err(ReviewExportError::DecodeFailure);
     }
@@ -759,6 +756,14 @@ fn validate_native_paths(
 }
 
 fn validate_session_authority(session: &ReviewSession) -> Result<(), ReviewExportError> {
+    if !session
+        .temporary_directory_identity
+        .still_matches(&session.temporary_directory)
+    {
+        return Err(ReviewExportError::IoFailure {
+            stage: "private_session_replaced",
+        });
+    }
     if !session.wav_identity.still_matches(&session.wav_path) {
         return Err(ReviewExportError::InvalidHandle { kind: "wav" });
     }
@@ -774,6 +779,20 @@ fn validate_session_authority(session: &ReviewSession) -> Result<(), ReviewExpor
         });
     }
     Ok(())
+}
+
+fn create_private_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
 }
 
 fn cleanup_session(session: &ReviewSession) {
@@ -1075,13 +1094,123 @@ mod tests {
                     rgba: vec![0; 16 * 16 * 4],
                 }
             ),
-            Err(ReviewExportError::InvalidHandle {
-                kind: "export_target"
+            Err(ReviewExportError::IoFailure {
+                stage: "private_session_replaced"
             })
         ));
         assert!(!foreign_parent.join(&private_name).exists());
         assert!(!moved_parent.join(&private_name).exists());
         assert!(broker.sessions.lock().expect("lock").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_session_is_created_with_atomic_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::create(1);
+        let broker = ReviewExportBroker::default();
+        if require_capabilities().is_err() {
+            return;
+        }
+        let begun = begin_fixture(&broker, &fixture, 1);
+        let temporary_directory = session_temp_directory(&broker, &begun.job_handle);
+        let mode = fs::symlink_metadata(&temporary_directory)
+            .expect("private metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(cancel_for_test(&broker, &begun.job_handle));
+        assert!(!temporary_directory.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_private_session_symlink_fails_before_frame_io_and_cleans_original() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::create(1);
+        let broker = ReviewExportBroker::default();
+        if require_capabilities().is_err() {
+            return;
+        }
+        let begun = begin_fixture(&broker, &fixture, 1);
+        let temporary_directory = session_temp_directory(&broker, &begun.job_handle);
+        let moved_private = fixture.base.join("moved-private-symlink-case");
+        fs::rename(&temporary_directory, &moved_private).expect("move private session");
+        let foreign_directory = fixture.base.join("foreign-symlink-target");
+        fs::create_dir(&foreign_directory).expect("foreign directory");
+        symlink(&foreign_directory, &temporary_directory).expect("replace private with symlink");
+
+        assert!(matches!(
+            write_frame(
+                &broker,
+                WriteReviewFrameRequest {
+                    schema_version: 1,
+                    job_handle: begun.job_handle,
+                    frame_index: 0,
+                    rgba: vec![0; 16 * 16 * 4],
+                }
+            ),
+            Err(ReviewExportError::IoFailure {
+                stage: "private_session_replaced"
+            })
+        ));
+        assert!(!moved_private.exists());
+        assert_directory_empty(&foreign_directory);
+        assert!(
+            fs::symlink_metadata(&temporary_directory)
+                .expect("replacement metadata")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(broker.sessions.lock().expect("lock").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_private_session_directory_fails_before_finalize_io_and_cleans_original() {
+        let fixture = Fixture::create(1);
+        let broker = ReviewExportBroker::default();
+        if require_capabilities().is_err() {
+            return;
+        }
+        let begun = begin_fixture(&broker, &fixture, 1);
+        let temporary_directory = session_temp_directory(&broker, &begun.job_handle);
+        write_frame(
+            &broker,
+            WriteReviewFrameRequest {
+                schema_version: 1,
+                job_handle: begun.job_handle.clone(),
+                frame_index: 0,
+                rgba: vec![0; 16 * 16 * 4],
+            },
+        )
+        .expect("frame before replacement");
+        let moved_private = fixture.base.join("moved-private-directory-case");
+        fs::rename(&temporary_directory, &moved_private).expect("move private session");
+        fs::create_dir(&temporary_directory).expect("foreign replacement directory");
+
+        assert!(matches!(
+            finalize(
+                &broker,
+                FinalizeReviewExportRequest {
+                    schema_version: 1,
+                    job_handle: begun.job_handle,
+                }
+            ),
+            Err(ReviewExportError::IoFailure {
+                stage: "private_session_replaced"
+            })
+        ));
+        assert!(!moved_private.exists());
+        assert_directory_empty(&temporary_directory);
+        assert!(!fixture.output.exists());
+        assert!(broker.sessions.lock().expect("lock").is_empty());
+    }
+
+    fn assert_directory_empty(path: &Path) {
+        assert_eq!(fs::read_dir(path).expect("read directory").count(), 0);
     }
 
     #[test]

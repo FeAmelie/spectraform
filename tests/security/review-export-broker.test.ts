@@ -74,6 +74,13 @@ test("the native broker is fail-closed, bounded, atomic, and path-private", asyn
   assert.match(broker, /request\.frame_index != session\.next_frame_index/);
   assert.match(broker, /frame_byte_count/);
   assert.match(broker, /create_new\(true\)/);
+  assert.match(broker, /DirBuilderExt/);
+  assert.match(broker, /builder\.mode\(0o700\)\.create\(path\)/);
+  assert.doesNotMatch(broker, /set_permissions/);
+  assert.match(
+    broker,
+    /temporary_directory_identity\s*\.still_matches\(&session\.temporary_directory\)/,
+  );
   assert.match(broker, /fs::hard_link/);
   assert.match(broker, /fs::remove_dir_all/);
   assert.doesNotMatch(broker, /pub struct .*Path|pub .*_path:/);
