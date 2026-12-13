@@ -7,13 +7,24 @@ export type {
   PreviewPlaybackState,
 } from "./audio-source.ts";
 export type { ControlSnapshotV1, ControlValueV1 } from "./control-snapshot.ts";
+export {
+  deriveFrameSubSeedV1,
+  readFrameSnapshotV1,
+  type FrameSnapshotV1,
+  type FrameViewportV1,
+} from "./frame-snapshot.ts";
 export type {
   RenderColorSpaceV1,
   RenderFrameV1,
   RenderPixelBufferV1,
   RenderPixelFormatV1,
 } from "./render-frame.ts";
-export type { RuntimeContextV1, RuntimeExecutionMode } from "./runtime-context.ts";
+export {
+  activateFrameRuntimeContextV1,
+  type FrameRuntimeContextV1,
+  type RuntimeContextV1,
+  type RuntimeExecutionMode,
+} from "./runtime-context.ts";
 export type { JsonScalar, JsonValue, VisualLayerStateV1, VisualStateV1 } from "./visual-state.ts";
 export type { VisualOutputAdapterV1, VisualOutputCapabilitiesV1 } from "./visual-output-adapter.ts";
 export {
