@@ -16,6 +16,8 @@
     "test": "node scripts/run-foundation-tests.mts",
     "build": "node scripts/build.mts",
     "export:smoke": "node scripts/export-smoke.mts",
+    "package:macos:dev": "node scripts/package-macos-dev.mts",
+    "test:local-app": "node --test tests/e2e/local-app.spec.ts",
     "dev:web": "vite",
     "build:web": "tsc --noEmit && vite build",
     "test:web": "playwright test tests/e2e/web-shell.spec.ts",
