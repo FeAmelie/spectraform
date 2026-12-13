@@ -44,6 +44,12 @@ const CONTROL_SNAPSHOT_KEYS = new Set([
 ]);
 const CONTRACT_VERSION_KEYS = new Set(["major", "minor"]);
 
+function assertObject(value: unknown, label: string): asserts value is object {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${label} must be an object`);
+  }
+}
+
 function assertExactKeys(value: object, allowed: ReadonlySet<string>, label: string): void {
   const prototype = Object.getPrototypeOf(value) as object | null;
   if (prototype !== Object.prototype && prototype !== null) {
@@ -52,6 +58,10 @@ function assertExactKeys(value: object, allowed: ReadonlySet<string>, label: str
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== "string" || !allowed.has(key)) {
       throw new TypeError(`${label} field ${String(key)} is not allowed`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+      throw new TypeError(`${label} field ${key} must be an enumerable data property`);
     }
   }
 }
@@ -122,9 +132,16 @@ export function readFrameSnapshotV1(
   value: unknown,
   requiredControlKeys: readonly string[] = [],
 ): FrameSnapshotV1 {
-  const snapshot = parseV1Contract<FrameSnapshotV1>(value, "FrameSnapshot");
-  assertExactKeys(snapshot, FRAME_SNAPSHOT_KEYS, "FrameSnapshot");
-  assertExactKeys(snapshot.contractVersion, CONTRACT_VERSION_KEYS, "FrameSnapshot contractVersion");
+  assertObject(value, "FrameSnapshot");
+  assertExactKeys(value, FRAME_SNAPSHOT_KEYS, "FrameSnapshot");
+  const shapedSnapshot = value as FrameSnapshotV1;
+  assertObject(shapedSnapshot.contractVersion, "FrameSnapshot contractVersion");
+  assertExactKeys(
+    shapedSnapshot.contractVersion,
+    CONTRACT_VERSION_KEYS,
+    "FrameSnapshot contractVersion",
+  );
+  const snapshot = parseV1Contract<FrameSnapshotV1>(shapedSnapshot, "FrameSnapshot");
   nonNegativeSafeInteger(snapshot.frameIndex, "FrameSnapshot frameIndex");
   positiveSafeInteger(snapshot.fpsNumerator, "FrameSnapshot fpsNumerator");
   positiveSafeInteger(snapshot.fpsDenominator, "FrameSnapshot fpsDenominator");
@@ -140,24 +157,20 @@ export function readFrameSnapshotV1(
     throw new RangeError("FrameSnapshot rational time is inconsistent with timeSeconds");
   }
 
-  if (
-    typeof snapshot.viewport !== "object" ||
-    snapshot.viewport === null ||
-    Array.isArray(snapshot.viewport)
-  ) {
-    throw new TypeError("FrameSnapshot viewport must be an object");
-  }
+  assertObject(snapshot.viewport, "FrameSnapshot viewport");
   assertExactKeys(snapshot.viewport, VIEWPORT_KEYS, "FrameSnapshot viewport");
   positiveSafeInteger(snapshot.viewport.width, "FrameSnapshot viewport.width");
   positiveSafeInteger(snapshot.viewport.height, "FrameSnapshot viewport.height");
 
-  const controls = parseV1Contract<ControlSnapshotV1>(snapshot.controls, "FrameSnapshot controls");
-  assertExactKeys(controls, CONTROL_SNAPSHOT_KEYS, "FrameSnapshot controls");
+  assertObject(snapshot.controls, "FrameSnapshot controls");
+  assertExactKeys(snapshot.controls, CONTROL_SNAPSHOT_KEYS, "FrameSnapshot controls");
+  assertObject(snapshot.controls.contractVersion, "FrameSnapshot controls.contractVersion");
   assertExactKeys(
-    controls.contractVersion,
+    snapshot.controls.contractVersion,
     CONTRACT_VERSION_KEYS,
     "FrameSnapshot controls.contractVersion",
   );
+  const controls = parseV1Contract<ControlSnapshotV1>(snapshot.controls, "FrameSnapshot controls");
   if (typeof controls.frameId !== "string" || controls.frameId.length === 0) {
     throw new TypeError("FrameSnapshot controls.frameId must be a non-empty string");
   }

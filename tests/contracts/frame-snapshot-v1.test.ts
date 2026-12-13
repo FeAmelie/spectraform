@@ -29,6 +29,10 @@ const snapshot = {
   },
 } satisfies FrameSnapshotV1;
 
+function mutableSnapshot(): FrameSnapshotV1 {
+  return JSON.parse(JSON.stringify(snapshot)) as FrameSnapshotV1;
+}
+
 test("FrameSnapshotV1 accepts exact rational time and required controls", () => {
   assert.equal(readFrameSnapshotV1(snapshot, ["audio.rms"]), snapshot);
 });
@@ -144,4 +148,71 @@ test("symbol and non-enumerable invalid control entries fail closed", () => {
       }),
     /control hiddenControl must be a finite scalar value/u,
   );
+});
+
+test("every fixed shape rejects symbols, hidden fields, and accessors without invoking getters", () => {
+  const locations: readonly {
+    readonly label: string;
+    readonly key: string;
+    readonly select: (candidate: FrameSnapshotV1) => object;
+  }[] = [
+    { label: "snapshot", key: "projectSeed", select: (candidate) => candidate },
+    { label: "viewport", key: "width", select: (candidate) => candidate.viewport },
+    { label: "controls", key: "frameId", select: (candidate) => candidate.controls },
+    {
+      label: "contractVersion",
+      key: "major",
+      select: (candidate) => candidate.contractVersion,
+    },
+    {
+      label: "controls.contractVersion",
+      key: "major",
+      select: (candidate) => candidate.controls.contractVersion,
+    },
+  ];
+
+  for (const location of locations) {
+    const symbolCandidate = mutableSnapshot();
+    Object.defineProperty(location.select(symbolCandidate), Symbol("hidden"), {
+      value: true,
+      enumerable: true,
+    });
+    assert.throws(
+      () => readFrameSnapshotV1(symbolCandidate),
+      /field Symbol\(hidden\) is not allowed/u,
+      `${location.label} symbol`,
+    );
+
+    const hiddenCandidate = mutableSnapshot();
+    const hiddenTarget = location.select(hiddenCandidate) as Record<string, unknown>;
+    Object.defineProperty(hiddenTarget, location.key, {
+      value: hiddenTarget[location.key],
+      enumerable: false,
+      configurable: true,
+    });
+    assert.throws(
+      () => readFrameSnapshotV1(hiddenCandidate),
+      new RegExp(`field ${location.key} must be an enumerable data property`, "u"),
+      `${location.label} hidden`,
+    );
+
+    const accessorCandidate = mutableSnapshot();
+    const accessorTarget = location.select(accessorCandidate) as Record<string, unknown>;
+    const accessorValue = accessorTarget[location.key];
+    let getterCalls = 0;
+    Object.defineProperty(accessorTarget, location.key, {
+      get: () => {
+        getterCalls += 1;
+        return accessorValue;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    assert.throws(
+      () => readFrameSnapshotV1(accessorCandidate),
+      new RegExp(`field ${location.key} must be an enumerable data property`, "u"),
+      `${location.label} accessor`,
+    );
+    assert.equal(getterCalls, 0, `${location.label} getter must not run`);
+  }
 });
