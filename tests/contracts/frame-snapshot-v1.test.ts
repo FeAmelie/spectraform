@@ -33,6 +33,17 @@ test("FrameSnapshotV1 accepts exact rational time and required controls", () => 
   assert.equal(readFrameSnapshotV1(snapshot, ["audio.rms"]), snapshot);
 });
 
+test("enumerable numeric, boolean, and string controls remain valid", () => {
+  const scalarControls = {
+    ...snapshot,
+    controls: {
+      ...snapshot.controls,
+      values: { amount: 0.5, enabled: true, mode: "pulse" },
+    },
+  };
+  assert.equal(readFrameSnapshotV1(scalarControls, ["amount", "enabled", "mode"]), scalarControls);
+});
+
 test("FrameSnapshotV1 rejects unknown majors and invalid revisions", () => {
   assert.throws(
     () => readFrameSnapshotV1({ ...snapshot, contractVersion: { major: 2, minor: 0 } }),
@@ -106,4 +117,31 @@ test("non-enumerable and inherited unknown fields fail closed", () => {
 
   const inherited = Object.assign(Object.create({ foreground: {} }) as object, snapshot);
   assert.throws(() => readFrameSnapshotV1(inherited), /must be a plain object/u);
+});
+
+test("symbol and non-enumerable invalid control entries fail closed", () => {
+  const symbolValues: Record<PropertyKey, unknown> = { "audio.rms": 0.5 };
+  symbolValues[Symbol("hidden-control")] = 0.75;
+  assert.throws(
+    () =>
+      readFrameSnapshotV1({
+        ...snapshot,
+        controls: { ...snapshot.controls, values: symbolValues },
+      }),
+    /control key Symbol\(hidden-control\) must be a string/u,
+  );
+
+  const hiddenValues: Record<string, unknown> = { "audio.rms": 0.5 };
+  Object.defineProperty(hiddenValues, "hiddenControl", {
+    value: { amount: 0.75 },
+    enumerable: false,
+  });
+  assert.throws(
+    () =>
+      readFrameSnapshotV1({
+        ...snapshot,
+        controls: { ...snapshot.controls, values: hiddenValues },
+      }),
+    /control hiddenControl must be a finite scalar value/u,
+  );
 });

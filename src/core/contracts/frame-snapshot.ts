@@ -93,14 +93,25 @@ function readControlValues(value: unknown): Readonly<Record<string, ControlValue
     throw new TypeError("FrameSnapshot controls.values must be a plain object");
   }
 
-  for (const [key, control] of Object.entries(value)) {
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string") {
+      throw new TypeError(`FrameSnapshot control key ${String(key)} must be a string`);
+    }
     if (key.length === 0) throw new TypeError("FrameSnapshot control keys must be non-empty");
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !("value" in descriptor)) {
+      throw new TypeError(`FrameSnapshot control ${key} must be a data property`);
+    }
+    const control = descriptor.value as unknown;
     if (
       (typeof control !== "number" || !Number.isFinite(control)) &&
       typeof control !== "boolean" &&
       typeof control !== "string"
     ) {
       throw new TypeError(`FrameSnapshot control ${key} must be a finite scalar value`);
+    }
+    if (!descriptor.enumerable) {
+      throw new TypeError(`FrameSnapshot control ${key} must be enumerable`);
     }
   }
 
