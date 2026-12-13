@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -20,10 +20,11 @@ const commitId = runText("git", ["rev-parse", "HEAD"]);
 const outputArgument = process.argv[2];
 const outputRoot = outputArgument
   ? resolveOutput(outputArgument)
-  : mkdtempSync(join(tmpdir(), "spectraform-macos-dev-"));
+  : join(homedir(), "Applications", `Spectraform-${packageJson.version}-${commitId.slice(0, 8)}`);
 const scratch = mkdtempSync(join(tmpdir(), "spectraform-macos-dev-build-"));
-const cargoTarget = join(scratch, "cargo");
+const cargoTarget = process.env.SPECTRAFORM_CARGO_TARGET_DIR ?? join(scratch, "cargo");
 const webOutput = join(scratch, "web");
+const nativeSource = join(scratch, "native");
 const appBundle = join(outputRoot, "Spectraform.app");
 const contents = join(appBundle, "Contents");
 const executable = join(contents, "MacOS", "Spectraform");
@@ -48,13 +49,16 @@ try {
     webOutput,
     "--emptyOutDir",
   ]);
+  hardenPackagedIndex(join(webOutput, "index.html"));
   run("node", ["--test", "tests/visual/foundation-frame.test.ts"]);
+  cpSync(join(root, "src-tauri"), nativeSource, { recursive: true });
+  writeFileSync(join(nativeSource, "build.rs"), packagedBuildScript());
   run(
     "cargo",
     [
       "build",
       "--manifest-path",
-      "src-tauri/Cargo.toml",
+      join(nativeSource, "Cargo.toml"),
       "--release",
       "--locked",
       "--offline",
@@ -64,6 +68,7 @@ try {
     {
       CARGO_TARGET_DIR: cargoTarget,
       SPECTRAFORM_COMMIT_ID: commitId,
+      SPECTRAFORM_PACKAGED_FRONTEND_DIST: webOutput,
     },
   );
 
@@ -108,6 +113,9 @@ try {
   ) {
     fail("headless bundle launch did not report immutable build identity");
   }
+  run("node", ["--test", "tests/e2e/local-app.spec.ts"], {
+    SPECTRAFORM_MACOS_DEV_APP: appBundle,
+  });
 
   console.log(
     JSON.stringify({
@@ -123,6 +131,39 @@ try {
   );
 } finally {
   rmSync(scratch, { recursive: true, force: true });
+}
+
+function hardenPackagedIndex(indexPath: string): void {
+  const source = readFileSync(indexPath, "utf8");
+  const secured = source.replace("connect-src 'self' ws://127.0.0.1:*", "connect-src 'none'");
+  if (secured === source) fail("packaged index is missing the reviewed local-only CSP");
+  writeFileSync(indexPath, secured);
+}
+
+function packagedBuildScript(): string {
+  return String.raw`fn main() {
+    const PLACEHOLDER_ICON: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64,
+        0xf8, 0xcf, 0xf0, 0x1f, 0x00, 0x05, 0xfe, 0x02, 0xfe, 0x5f, 0x81, 0x6e, 0xc5, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo must define OUT_DIR"));
+    let icon_path = out_dir.join("spectraform-app-icon.png");
+    std::fs::write(&icon_path, PLACEHOLDER_ICON).expect("write generated app icon");
+    let frontend_dist = std::path::PathBuf::from(
+        std::env::var_os("SPECTRAFORM_PACKAGED_FRONTEND_DIST").expect("packaged frontend is required")
+    );
+    assert!(frontend_dist.join("index.html").is_file(), "packaged frontend entry point is missing");
+    println!(
+        "cargo:rustc-env=TAURI_CONFIG={{\"build\":{{\"frontendDist\":\"{}\"}},\"bundle\":{{\"icon\":[\"{}\"]}}}}",
+        frontend_dist.display(),
+        icon_path.display()
+    );
+    tauri_build::build();
+}
+`;
 }
 
 function resolveOutput(candidate: string): string {
