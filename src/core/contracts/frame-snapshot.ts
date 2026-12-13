@@ -20,6 +20,42 @@ export interface FrameSnapshotV1 extends VersionedContractV1 {
   readonly controls: ControlSnapshotV1;
 }
 
+const FRAME_SNAPSHOT_KEYS = new Set([
+  "contractVersion",
+  "frameIndex",
+  "fpsNumerator",
+  "fpsDenominator",
+  "timeNumerator",
+  "timeDenominator",
+  "timeSeconds",
+  "projectSeed",
+  "projectRevision",
+  "controlsRevision",
+  "viewport",
+  "controls",
+]);
+const VIEWPORT_KEYS = new Set(["width", "height"]);
+const CONTROL_SNAPSHOT_KEYS = new Set([
+  "contractVersion",
+  "frameId",
+  "timeSeconds",
+  "values",
+  "sourceFrameId",
+]);
+const CONTRACT_VERSION_KEYS = new Set(["major", "minor"]);
+
+function assertExactKeys(value: object, allowed: ReadonlySet<string>, label: string): void {
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(`${label} must be a plain object`);
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string" || !allowed.has(key)) {
+      throw new TypeError(`${label} field ${String(key)} is not allowed`);
+    }
+  }
+}
+
 function finiteNonNegative(value: number, label: string): number {
   if (!Number.isFinite(value) || value < 0) {
     throw new RangeError(`${label} must be finite and non-negative`);
@@ -52,6 +88,10 @@ function readControlValues(value: unknown): Readonly<Record<string, ControlValue
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("FrameSnapshot controls.values must be an object");
   }
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("FrameSnapshot controls.values must be a plain object");
+  }
 
   for (const [key, control] of Object.entries(value)) {
     if (key.length === 0) throw new TypeError("FrameSnapshot control keys must be non-empty");
@@ -72,6 +112,8 @@ export function readFrameSnapshotV1(
   requiredControlKeys: readonly string[] = [],
 ): FrameSnapshotV1 {
   const snapshot = parseV1Contract<FrameSnapshotV1>(value, "FrameSnapshot");
+  assertExactKeys(snapshot, FRAME_SNAPSHOT_KEYS, "FrameSnapshot");
+  assertExactKeys(snapshot.contractVersion, CONTRACT_VERSION_KEYS, "FrameSnapshot contractVersion");
   nonNegativeSafeInteger(snapshot.frameIndex, "FrameSnapshot frameIndex");
   positiveSafeInteger(snapshot.fpsNumerator, "FrameSnapshot fpsNumerator");
   positiveSafeInteger(snapshot.fpsDenominator, "FrameSnapshot fpsDenominator");
@@ -94,12 +136,25 @@ export function readFrameSnapshotV1(
   ) {
     throw new TypeError("FrameSnapshot viewport must be an object");
   }
+  assertExactKeys(snapshot.viewport, VIEWPORT_KEYS, "FrameSnapshot viewport");
   positiveSafeInteger(snapshot.viewport.width, "FrameSnapshot viewport.width");
   positiveSafeInteger(snapshot.viewport.height, "FrameSnapshot viewport.height");
 
   const controls = parseV1Contract<ControlSnapshotV1>(snapshot.controls, "FrameSnapshot controls");
+  assertExactKeys(controls, CONTROL_SNAPSHOT_KEYS, "FrameSnapshot controls");
+  assertExactKeys(
+    controls.contractVersion,
+    CONTRACT_VERSION_KEYS,
+    "FrameSnapshot controls.contractVersion",
+  );
   if (typeof controls.frameId !== "string" || controls.frameId.length === 0) {
     throw new TypeError("FrameSnapshot controls.frameId must be a non-empty string");
+  }
+  if (
+    controls.sourceFrameId !== undefined &&
+    (typeof controls.sourceFrameId !== "string" || controls.sourceFrameId.length === 0)
+  ) {
+    throw new TypeError("FrameSnapshot controls.sourceFrameId must be a non-empty string");
   }
   finiteNonNegative(controls.timeSeconds, "FrameSnapshot controls.timeSeconds");
   if (!Object.is(controls.timeSeconds, snapshot.timeSeconds)) {

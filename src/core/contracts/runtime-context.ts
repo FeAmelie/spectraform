@@ -21,6 +21,28 @@ export function activateFrameRuntimeContextV1(
   runtimeContext: RuntimeContextV1,
   frameSnapshot: FrameSnapshotV1,
 ): FrameRuntimeContextV1 {
-  readFrameSnapshotV1(frameSnapshot);
-  return Object.freeze({ runtimeContext, frameSnapshot });
+  const validated = readFrameSnapshotV1(frameSnapshot);
+  const activatedSnapshot: FrameSnapshotV1 = Object.freeze({
+    contractVersion: Object.freeze({ ...validated.contractVersion }),
+    frameIndex: validated.frameIndex,
+    fpsNumerator: validated.fpsNumerator,
+    fpsDenominator: validated.fpsDenominator,
+    timeNumerator: validated.timeNumerator,
+    timeDenominator: validated.timeDenominator,
+    timeSeconds: validated.timeSeconds,
+    projectSeed: validated.projectSeed,
+    projectRevision: validated.projectRevision,
+    controlsRevision: validated.controlsRevision,
+    viewport: Object.freeze({ ...validated.viewport }),
+    controls: Object.freeze({
+      contractVersion: Object.freeze({ ...validated.controls.contractVersion }),
+      frameId: validated.controls.frameId,
+      timeSeconds: validated.controls.timeSeconds,
+      values: Object.freeze({ ...validated.controls.values }),
+      ...(validated.controls.sourceFrameId === undefined
+        ? {}
+        : { sourceFrameId: validated.controls.sourceFrameId }),
+    }),
+  });
+  return Object.freeze({ runtimeContext, frameSnapshot: activatedSnapshot });
 }

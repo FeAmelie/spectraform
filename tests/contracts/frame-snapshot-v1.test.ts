@@ -60,9 +60,50 @@ test("stable sub-seeds depend only on the project seed and stable IDs", () => {
   );
 });
 
-test("foreground, mask, final-color, alpha, and combined-budget fields stay absent", () => {
-  const serialized = JSON.stringify(snapshot);
-  for (const excluded of ["foreground", "mask", "finalColor", "alpha", "combinedBudget"]) {
-    assert.equal(serialized.includes(excluded), false, excluded);
+test("forbidden foreground fields and every other unknown field fail closed", () => {
+  for (const excluded of [
+    "foreground",
+    "mask",
+    "finalColor",
+    "alpha",
+    "combinedBudget",
+    "futureHint",
+  ]) {
+    assert.throws(
+      () => readFrameSnapshotV1({ ...snapshot, [excluded]: "forbidden" }),
+      new RegExp(`field ${excluded} is not allowed`, "u"),
+    );
   }
+});
+
+test("unknown viewport, control, and contract-version fields fail closed", () => {
+  assert.throws(
+    () => readFrameSnapshotV1({ ...snapshot, viewport: { ...snapshot.viewport, scale: 2 } }),
+    /viewport field scale is not allowed/u,
+  );
+  assert.throws(
+    () =>
+      readFrameSnapshotV1({
+        ...snapshot,
+        controls: { ...snapshot.controls, interpolation: "linear" },
+      }),
+    /controls field interpolation is not allowed/u,
+  );
+  assert.throws(
+    () =>
+      readFrameSnapshotV1({
+        ...snapshot,
+        contractVersion: { ...snapshot.contractVersion, channel: "preview" },
+      }),
+    /contractVersion field channel is not allowed/u,
+  );
+});
+
+test("non-enumerable and inherited unknown fields fail closed", () => {
+  const hidden = { ...snapshot };
+  Object.defineProperty(hidden, "hiddenState", { value: true });
+  assert.throws(() => readFrameSnapshotV1(hidden), /field hiddenState is not allowed/u);
+
+  const inherited = Object.assign(Object.create({ foreground: {} }) as object, snapshot);
+  assert.throws(() => readFrameSnapshotV1(inherited), /must be a plain object/u);
 });

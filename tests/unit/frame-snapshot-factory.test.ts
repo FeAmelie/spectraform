@@ -3,7 +3,12 @@ import { test } from "node:test";
 
 import { PlaybackClock } from "../../src/audio/PlaybackClock.ts";
 import { FrameSnapshotFactory } from "../../src/app/runtime/FrameSnapshotFactory.ts";
-import { CONTRACT_VERSION_V1, type RuntimeContextV1 } from "../../src/core/contracts/index.ts";
+import {
+  CONTRACT_VERSION_V1,
+  activateFrameRuntimeContextV1,
+  type FrameSnapshotV1,
+  type RuntimeContextV1,
+} from "../../src/core/contracts/index.ts";
 
 const runtimeContext = Object.freeze({
   contractVersion: CONTRACT_VERSION_V1,
@@ -109,5 +114,69 @@ test("invalid activation leaves the prior RuntimeContext byte-identical", () => 
 
   const activated = factory.activateExport(runtimeContext, 1, input(1 / 24));
   assert.equal(activated.runtimeContext, runtimeContext);
+  assert.equal(JSON.stringify(runtimeContext), before);
+});
+
+test("activation owns a deeply immutable snapshot without caller aliases", () => {
+  const mutable = JSON.parse(
+    JSON.stringify({
+      contractVersion: CONTRACT_VERSION_V1,
+      frameIndex: 24,
+      fpsNumerator: 24,
+      fpsDenominator: 1,
+      timeNumerator: 24,
+      timeDenominator: 24,
+      timeSeconds: 1,
+      projectSeed: 0x5eed,
+      projectRevision: "project-r1",
+      controlsRevision: "controls-r1",
+      viewport: { width: 1280, height: 720 },
+      controls: {
+        contractVersion: CONTRACT_VERSION_V1,
+        frameId: "frame-24",
+        timeSeconds: 1,
+        values: { "audio.rms": 0.25 },
+      },
+    } satisfies FrameSnapshotV1),
+  ) as FrameSnapshotV1;
+  const activated = activateFrameRuntimeContextV1(runtimeContext, mutable);
+  const activeBytes = JSON.stringify(activated.frameSnapshot);
+
+  assert.notEqual(activated.frameSnapshot, mutable);
+  assert.notEqual(activated.frameSnapshot.contractVersion, mutable.contractVersion);
+  assert.notEqual(activated.frameSnapshot.viewport, mutable.viewport);
+  assert.notEqual(activated.frameSnapshot.controls, mutable.controls);
+  assert.notEqual(
+    activated.frameSnapshot.controls.contractVersion,
+    mutable.controls.contractVersion,
+  );
+  assert.notEqual(activated.frameSnapshot.controls.values, mutable.controls.values);
+
+  Object.assign(mutable, { projectRevision: "mutated" });
+  Object.assign(mutable.contractVersion, { minor: 99 });
+  Object.assign(mutable.viewport, { width: 1 });
+  Object.assign(mutable.controls.contractVersion, { minor: 99 });
+  Object.assign(mutable.controls.values, { "audio.rms": 1 });
+
+  assert.equal(JSON.stringify(activated.frameSnapshot), activeBytes);
+  assert.equal(Object.isFrozen(activated.frameSnapshot), true);
+  assert.equal(Object.isFrozen(activated.frameSnapshot.viewport), true);
+  assert.equal(Object.isFrozen(activated.frameSnapshot.controls), true);
+  assert.equal(Object.isFrozen(activated.frameSnapshot.controls.values), true);
+});
+
+test("rejected unknown fields cannot activate or change prior RuntimeContext bytes", () => {
+  const clock = new PlaybackClock(() => 0);
+  const factory = new FrameSnapshotFactory(clock, ["audio.rms"]);
+  const before = JSON.stringify(runtimeContext);
+
+  assert.throws(
+    () =>
+      activateFrameRuntimeContextV1(runtimeContext, {
+        ...factory.createExport(0, input(0)),
+        foreground: {},
+      } as FrameSnapshotV1),
+    /field foreground is not allowed/u,
+  );
   assert.equal(JSON.stringify(runtimeContext), before);
 });

@@ -14,6 +14,8 @@ Preview und Export benötigen denselben unveränderlichen Frame-Zustand, ohne ei
 
 Die Aktivierung erzeugt eine unveränderliche `FrameRuntimeContextV1`-Hülle aus statischem `RuntimeContextV1` und validiertem Snapshot. Der vorherige Runtime-Kontext wird nie verändert. Unbekannte Major-Versionen, ungültige Revisionen, nicht-finite Werte, fehlende Pflicht-Controls und inkonsistente rationale Zeit scheitern vor dieser Aktivierung.
 
+Die V1-Form ist geschlossen: unbekannte sowie vorgezogene Foreground-, Masken-, Final-Color-, Alpha- und kombinierte Budgetfelder werden abgelehnt. Nach erfolgreicher Validierung übernimmt die Aktivierung eine defensive, tief eingefrorene Kopie des Snapshots; spätere Änderungen an Eingabeobjekten können den aktiven Zustand nicht verändern.
+
 Stabile Sub-Seeds werden ausschließlich aus Projekt-Seed und stabilen Layer-/Objekt-IDs abgeleitet. Wall-Clock-Zeit und ungesetzte Zufallsquellen sind im Snapshot-Pfad ausgeschlossen. Preview-Pausen frieren die vom `PlaybackClock` gelieferte Position ein; Export-Seeks sind zustandslos und liefern für denselben Frame dieselbe Auswertung wie lineares Stepping.
 
 ## Verworfene Alternativen
