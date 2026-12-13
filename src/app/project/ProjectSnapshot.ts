@@ -1,5 +1,6 @@
 import type { ConfigFamily, ConfigForFamily } from "../../config/registry.ts";
 import type { RuntimeContextV1 } from "../../core/contracts/runtime-context.ts";
+import type { ExternalAssetReferenceManifestV1 } from "./ExternalAssetReferenceManifest.ts";
 import type {
   PROJECT_LAYOUT_VERSION,
   ProjectConfigReferences,
@@ -22,6 +23,7 @@ export interface ProjectSnapshot {
   readonly projectRoot: string;
   readonly references: ProjectConfigReferences;
   readonly configs: ParsedProjectConfigs;
+  readonly externalAssetReferences?: ExternalAssetReferenceManifestV1;
 }
 
 export interface ProjectRuntimeContext extends RuntimeContextV1 {
