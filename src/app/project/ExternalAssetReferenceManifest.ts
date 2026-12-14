@@ -68,9 +68,12 @@ export function finalizeExternalAssetReferenceManifest(
     throw new Error("External SVG roles require separate visible selections");
   }
 
+  const ownedCurrent = copyReference(svgCurrent);
+  const ownedUpdated = copyReference(svgUpdated);
+
   return deepFreeze({
     schemaVersion: EXTERNAL_ASSET_REFERENCE_MANIFEST_SCHEMA_VERSION,
-    references: { svg_current: svgCurrent, svg_updated: svgUpdated },
+    references: { svg_current: ownedCurrent, svg_updated: ownedUpdated },
     result: "accepted" as const,
   });
 }
@@ -255,6 +258,23 @@ function assertAcceptedAt(value: string): void {
   }
 }
 
+function copyReference(reference: ExternalSvgReferenceV1): ExternalSvgReferenceV1 {
+  return {
+    role: reference.role,
+    contentSha256: reference.contentSha256,
+    sizeBytes: reference.sizeBytes,
+    structuralFingerprint: {
+      schemaVersion: reference.structuralFingerprint.schemaVersion,
+      structureSha256: reference.structuralFingerprint.structureSha256,
+      elementCount: reference.structuralFingerprint.elementCount,
+      maxDepth: reference.structuralFingerprint.maxDepth,
+    },
+    opaqueHandle: reference.opaqueHandle,
+    acceptedAt: reference.acceptedAt,
+    result: reference.result,
+  };
+}
+
 function assertExactKeys(value: object, expected: readonly string[]): void {
   if (Object.getPrototypeOf(value) !== Object.prototype) {
     throw new Error("Manifest values must be plain objects");
@@ -281,9 +301,9 @@ function isOpaqueHandle(value: string): boolean {
 }
 
 function deepFreeze<Value>(value: Value): Value {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+  if (value && typeof value === "object") {
     for (const child of Object.values(value)) deepFreeze(child);
-    Object.freeze(value);
+    if (!Object.isFrozen(value)) Object.freeze(value);
   }
   return value;
 }

@@ -165,3 +165,53 @@ test("manifest validation rejects additions and incomplete role maps", async () 
   assert.equal(isExternalAssetReferenceManifestAccepted(hostile as never), false);
   assert.equal(getterCalls, 0);
 });
+
+test("finalization owns deeply immutable references even when outer inputs are pre-frozen", async () => {
+  const current = await generatedSelection(707, "opaque-current-707");
+  const updated = await generatedSelection(808, "opaque-updated-808");
+  const acceptedCurrent = await acceptExternalSvgReference(
+    "svg_current",
+    current.selection,
+    current.document,
+    "2026-12-13T14:00:00.000Z",
+  );
+  const acceptedUpdated = await acceptExternalSvgReference(
+    "svg_updated",
+    updated.selection,
+    updated.document,
+    "2026-12-13T14:01:00.000Z",
+  );
+  const currentFingerprint = { ...acceptedCurrent.structuralFingerprint };
+  const updatedFingerprint = { ...acceptedUpdated.structuralFingerprint };
+  const preFrozenCurrent = Object.freeze({
+    ...acceptedCurrent,
+    structuralFingerprint: currentFingerprint,
+  });
+  const preFrozenUpdated = Object.freeze({
+    ...acceptedUpdated,
+    structuralFingerprint: updatedFingerprint,
+  });
+
+  const manifest = finalizeExternalAssetReferenceManifest(preFrozenCurrent, preFrozenUpdated);
+  const currentDigest = manifest.references.svg_current.structuralFingerprint.structureSha256;
+  const updatedDigest = manifest.references.svg_updated.structuralFingerprint.structureSha256;
+  currentFingerprint.structureSha256 = "a".repeat(64);
+  updatedFingerprint.structureSha256 = "b".repeat(64);
+
+  assert.equal(
+    manifest.references.svg_current.structuralFingerprint.structureSha256,
+    currentDigest,
+  );
+  assert.equal(
+    manifest.references.svg_updated.structuralFingerprint.structureSha256,
+    updatedDigest,
+  );
+  assert.notEqual(manifest.references.svg_current, preFrozenCurrent);
+  assert.notEqual(manifest.references.svg_updated, preFrozenUpdated);
+  assert.notEqual(manifest.references.svg_current.structuralFingerprint, currentFingerprint);
+  assert.notEqual(manifest.references.svg_updated.structuralFingerprint, updatedFingerprint);
+  assert.equal(Object.isFrozen(manifest.references.svg_current), true);
+  assert.equal(Object.isFrozen(manifest.references.svg_updated), true);
+  assert.equal(Object.isFrozen(manifest.references.svg_current.structuralFingerprint), true);
+  assert.equal(Object.isFrozen(manifest.references.svg_updated.structuralFingerprint), true);
+});
