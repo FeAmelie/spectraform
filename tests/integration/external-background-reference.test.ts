@@ -9,6 +9,7 @@ import {
   isExternalBackgroundReferenceManifestAccepted,
   readExternalBackgroundReferenceManifest,
   requiresExternalBackgroundReferenceConfirmation,
+  type ExternalBackgroundDigestAllowlistV1,
   type ExternalBackgroundReferenceManifestV1,
   type ExternalBackgroundReferenceRole,
   type ExternalBackgroundSelectionReceiptV1,
@@ -39,12 +40,28 @@ function generatedReceipt(
   };
 }
 
+function generatedAllowlist(startIndex: number): ExternalBackgroundDigestAllowlistV1 {
+  return {
+    schemaVersion: 1,
+    approvedDigestsByRole: Object.fromEntries(
+      EXTERNAL_BACKGROUND_REFERENCE_ROLES.map((role, index) => [
+        role,
+        generatedReceipt(role, startIndex + index).contentSha256,
+      ]),
+    ) as ExternalBackgroundDigestAllowlistV1["approvedDigestsByRole"],
+    authorizationHandle: `generated-background-authorization-${startIndex}`,
+    status: "authorized",
+  };
+}
+
 function acceptedManifest(failedRole?: ExternalBackgroundReferenceRole) {
+  const allowlist = generatedAllowlist(1);
   return finalizeExternalBackgroundReferenceManifest(
     EXTERNAL_BACKGROUND_REFERENCE_ROLES.map((role, index) =>
       acceptExternalBackgroundReference(
         role,
         generatedReceipt(role, index + 1),
+        allowlist,
         `2026-12-14T10:${String(index).padStart(2, "0")}:00.000Z`,
         role === failedRole ? "FAIL" : "PASS",
       ),
@@ -96,10 +113,12 @@ test("v2 records exactly ten approved path-free background roles", () => {
 });
 
 test("missing, duplicate, generic S10 and reused selection identities fail closed", () => {
+  const allowlist = generatedAllowlist(20);
   const references = EXTERNAL_BACKGROUND_REFERENCE_ROLES.map((role, index) =>
     acceptExternalBackgroundReference(
       role,
       generatedReceipt(role, index + 20),
+      allowlist,
       `2026-12-14T11:${String(index).padStart(2, "0")}:00.000Z`,
       "PASS",
     ),
@@ -117,6 +136,7 @@ test("missing, duplicate, generic S10 and reused selection identities fail close
     acceptExternalBackgroundReference(
       "s10" as ExternalBackgroundReferenceRole,
       generatedReceipt("s10-01", 40),
+      allowlist,
       "2026-12-14T11:20:00.000Z",
       "PASS",
     ),
@@ -130,6 +150,86 @@ test("missing, duplicate, generic S10 and reused selection identities fail close
       ]),
     /distinct content digests/u,
   );
+});
+
+test("owner-authorized role digests reject forbidden-main and cross-role relabeling", () => {
+  const allowlist = generatedAllowlist(60);
+  const forbiddenMainDigest = createHash("sha256")
+    .update("generated-forbidden-s10-main")
+    .digest("hex");
+  const forbiddenReceipt = {
+    ...generatedReceipt("s10-01", 60),
+    contentSha256: forbiddenMainDigest,
+  };
+
+  for (const role of ["s10-01", "s10-02", "s10-03", "s10-04"] as const) {
+    assert.throws(
+      () =>
+        acceptExternalBackgroundReference(
+          role,
+          forbiddenReceipt,
+          allowlist,
+          "2026-12-14T11:30:00.000Z",
+          "PASS",
+        ),
+      /not authorized for this exact role/u,
+    );
+  }
+
+  assert.throws(
+    () =>
+      acceptExternalBackgroundReference(
+        "s10-01",
+        generatedReceipt("s10-02", 61),
+        allowlist,
+        "2026-12-14T11:31:00.000Z",
+        "PASS",
+      ),
+    /not authorized for this exact role/u,
+  );
+});
+
+test("digest allowlists require an exact getter-free one-to-one role mapping", () => {
+  const receipt = generatedReceipt("s01", 80);
+  const allowlist = generatedAllowlist(80);
+  const accept = (candidate: ExternalBackgroundDigestAllowlistV1) =>
+    acceptExternalBackgroundReference(
+      "s01",
+      receipt,
+      candidate,
+      "2026-12-14T11:32:00.000Z",
+      "PASS",
+    );
+
+  assert.throws(
+    () =>
+      accept({
+        ...allowlist,
+        approvedDigestsByRole: {
+          ...allowlist.approvedDigestsByRole,
+          s03: allowlist.approvedDigestsByRole.s01,
+        },
+      }),
+    /distinct digest/u,
+  );
+
+  const incomplete = { ...allowlist.approvedDigestsByRole } as Record<string, string>;
+  delete incomplete["s10-04"];
+  assert.throws(() => accept({ ...allowlist, approvedDigestsByRole: incomplete } as never));
+
+  let getterCalls = 0;
+  const hostile = { ...allowlist } as Record<string, unknown>;
+  Object.defineProperty(hostile, "approvedDigestsByRole", {
+    enumerable: true,
+    get: () => {
+      getterCalls += 1;
+      return allowlist.approvedDigestsByRole;
+    },
+  });
+  assert.throws(() => accept(hostile as never));
+  assert.equal(getterCalls, 0);
+
+  assert.throws(() => accept({ ...allowlist, [Symbol("hidden")]: true } as never));
 });
 
 test("v1 is readable but remains insufficient and its roles are never reinterpreted", () => {
@@ -251,10 +351,12 @@ test("unknown, symbol, hidden and accessor fields fail without invoking getters"
 });
 
 test("finalization owns mutable nested media even when caller freezes the outer reference", () => {
+  const allowlist = generatedAllowlist(1);
   const receipt = generatedReceipt("s01", 1);
   const accepted = acceptExternalBackgroundReference(
     "s01",
     receipt,
+    allowlist,
     "2026-12-14T12:00:00.000Z",
     "PASS",
   );
@@ -264,6 +366,7 @@ test("finalization owns mutable nested media even when caller freezes the outer 
     acceptExternalBackgroundReference(
       role,
       generatedReceipt(role, index + 2),
+      allowlist,
       `2026-12-14T12:${String(index + 1).padStart(2, "0")}:00.000Z`,
       "PASS",
     ),

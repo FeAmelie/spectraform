@@ -1,5 +1,6 @@
 export const EXTERNAL_BACKGROUND_REFERENCE_MANIFEST_SCHEMA_VERSION = 2 as const;
 export const EXTERNAL_BACKGROUND_SELECTION_RECEIPT_SCHEMA_VERSION = 1 as const;
+export const EXTERNAL_BACKGROUND_DIGEST_ALLOWLIST_SCHEMA_VERSION = 1 as const;
 
 export const EXTERNAL_BACKGROUND_REFERENCE_ROLES = Object.freeze([
   "s01",
@@ -44,6 +45,19 @@ export interface ExternalBackgroundSelectionReceiptV1 {
   readonly media: ExternalBackgroundMediaMetadataV2;
   readonly opaqueHandle: string;
   readonly status: "ready";
+}
+
+/**
+ * Path-free owner artifact created by the visible reference-authorization flow.
+ * It is deliberately supplied at acceptance time and is never embedded in the
+ * project manifest. Real acceptance therefore remains unavailable until an
+ * owner has authorized one distinct digest for every exact role.
+ */
+export interface ExternalBackgroundDigestAllowlistV1 {
+  readonly schemaVersion: typeof EXTERNAL_BACKGROUND_DIGEST_ALLOWLIST_SCHEMA_VERSION;
+  readonly approvedDigestsByRole: Readonly<Record<ExternalBackgroundReferenceRole, string>>;
+  readonly authorizationHandle: string;
+  readonly status: "authorized";
 }
 
 export interface ExternalBackgroundReferenceV2 {
@@ -106,6 +120,7 @@ export type ExternalBackgroundManifestReadResult =
 export function acceptExternalBackgroundReference(
   role: ExternalBackgroundReferenceRole,
   receipt: ExternalBackgroundSelectionReceiptV1,
+  allowlist: ExternalBackgroundDigestAllowlistV1,
   confirmedAt: string,
   result: ExternalBackgroundReferenceResult,
 ): ExternalBackgroundReferenceV2 {
@@ -113,6 +128,10 @@ export function acceptExternalBackgroundReference(
     throw new Error("Unknown external background reference role");
   }
   assertSelectionReceipt(receipt);
+  assertDigestAllowlist(allowlist);
+  if (receipt.contentSha256 !== allowlist.approvedDigestsByRole[role]) {
+    throw new Error("Selected background digest is not authorized for this exact role");
+  }
   assertCanonicalTime(confirmedAt);
   assertResult(result);
 
@@ -125,6 +144,37 @@ export function acceptExternalBackgroundReference(
     confirmedAt,
     result,
   });
+}
+
+function assertDigestAllowlist(
+  value: unknown,
+): asserts value is ExternalBackgroundDigestAllowlistV1 {
+  const allowlist = assertExactObject(value, [
+    "schemaVersion",
+    "approvedDigestsByRole",
+    "authorizationHandle",
+    "status",
+  ]);
+  if (
+    allowlist.schemaVersion !== EXTERNAL_BACKGROUND_DIGEST_ALLOWLIST_SCHEMA_VERSION ||
+    !isOpaqueHandle(allowlist.authorizationHandle) ||
+    allowlist.status !== "authorized"
+  ) {
+    throw new Error("Invalid external background digest allowlist");
+  }
+
+  const approved = assertExactObject(
+    allowlist.approvedDigestsByRole,
+    EXTERNAL_BACKGROUND_REFERENCE_ROLES,
+  );
+  const digests = new Set<string>();
+  for (const role of EXTERNAL_BACKGROUND_REFERENCE_ROLES) {
+    const digest = approved[role];
+    if (!isSha256(digest) || digests.has(digest)) {
+      throw new Error("Background digest allowlist requires one distinct digest per role");
+    }
+    digests.add(digest);
+  }
 }
 
 export function finalizeExternalBackgroundReferenceManifest(
