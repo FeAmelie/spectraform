@@ -113,7 +113,7 @@ export type ExternalBackgroundManifestReadResult =
       readonly manifest: ExternalBackgroundReferenceManifestV1;
     }>
   | Readonly<{
-      readonly status: "ACCEPTED_V2" | "FAILED_V2";
+      readonly status: "ACCEPTED_V2" | "FAILED_V2" | "UNVERIFIED_V2";
       readonly manifest: ExternalBackgroundReferenceManifestV2;
     }>;
 
@@ -179,7 +179,9 @@ function assertDigestAllowlist(
 
 export function finalizeExternalBackgroundReferenceManifest(
   entries: readonly ExternalBackgroundReferenceV2[],
+  allowlist: ExternalBackgroundDigestAllowlistV1,
 ): ExternalBackgroundReferenceManifestV2 {
+  assertDigestAllowlist(allowlist);
   if (!Array.isArray(entries) || entries.length !== EXTERNAL_BACKGROUND_REFERENCE_ROLES.length) {
     throw new Error("All external background reference roles are required");
   }
@@ -190,6 +192,7 @@ export function finalizeExternalBackgroundReferenceManifest(
   const handles = new Set<string>();
   for (const entry of entries) {
     assertV2Reference(entry);
+    assertReferenceMatchesAllowlist(entry, allowlist);
     if (byRole[entry.role]) throw new Error(`Duplicate external background role: ${entry.role}`);
     if (digests.has(entry.contentSha256)) {
       throw new Error("External background roles require distinct content digests");
@@ -224,9 +227,11 @@ export function finalizeExternalBackgroundReferenceManifest(
 
 export function isExternalBackgroundReferenceManifestAccepted(
   manifest: unknown,
+  allowlist: unknown,
 ): manifest is ExternalBackgroundReferenceManifestV2 {
   try {
     assertV2Manifest(manifest);
+    assertManifestMatchesAllowlist(manifest, allowlist);
     return manifest.result === "PASS";
   } catch {
     return false;
@@ -236,6 +241,7 @@ export function isExternalBackgroundReferenceManifestAccepted(
 /** Reads legacy manifests without promoting or remapping any legacy role. */
 export function readExternalBackgroundReferenceManifest(
   input: unknown,
+  allowlist?: unknown,
 ): ExternalBackgroundManifestReadResult {
   const root = assertExactObject(input, ["schemaVersion", "references", "result"]);
   if (root.schemaVersion === 1) {
@@ -244,6 +250,13 @@ export function readExternalBackgroundReferenceManifest(
   }
   if (root.schemaVersion === EXTERNAL_BACKGROUND_REFERENCE_MANIFEST_SCHEMA_VERSION) {
     assertV2Manifest(input);
+    if (allowlist === undefined) {
+      return deepFreeze({
+        status: "UNVERIFIED_V2" as const,
+        manifest: copyV2Manifest(input),
+      });
+    }
+    assertManifestMatchesAllowlist(input, allowlist);
     return deepFreeze({
       status: input.result === "PASS" ? ("ACCEPTED_V2" as const) : ("FAILED_V2" as const),
       manifest: copyV2Manifest(input),
@@ -256,8 +269,9 @@ export function requiresExternalBackgroundReferenceConfirmation(
   manifest: unknown,
   role: ExternalBackgroundReferenceRole,
   receipt: ExternalBackgroundSelectionReceiptV1,
+  allowlist: unknown,
 ): boolean {
-  if (!isExternalBackgroundReferenceManifestAccepted(manifest)) return true;
+  if (!isExternalBackgroundReferenceManifestAccepted(manifest, allowlist)) return true;
   if (!isExternalBackgroundReferenceRole(role)) return true;
   try {
     assertSelectionReceipt(receipt);
@@ -271,6 +285,25 @@ export function requiresExternalBackgroundReferenceConfirmation(
     receipt.opaqueHandle !== reference.opaqueHandle ||
     !sameMedia(receipt.media, reference.media)
   );
+}
+
+function assertManifestMatchesAllowlist(
+  manifest: ExternalBackgroundReferenceManifestV2,
+  allowlist: unknown,
+): asserts allowlist is ExternalBackgroundDigestAllowlistV1 {
+  assertDigestAllowlist(allowlist);
+  for (const role of EXTERNAL_BACKGROUND_REFERENCE_ROLES) {
+    assertReferenceMatchesAllowlist(manifest.references[role], allowlist);
+  }
+}
+
+function assertReferenceMatchesAllowlist(
+  reference: ExternalBackgroundReferenceV2,
+  allowlist: ExternalBackgroundDigestAllowlistV1,
+): void {
+  if (reference.contentSha256 !== allowlist.approvedDigestsByRole[reference.role]) {
+    throw new Error("External background manifest digest is not authorized for its exact role");
+  }
 }
 
 function assertV2Manifest(value: unknown): asserts value is ExternalBackgroundReferenceManifestV2 {

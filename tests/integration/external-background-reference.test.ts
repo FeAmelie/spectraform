@@ -66,6 +66,7 @@ function acceptedManifest(failedRole?: ExternalBackgroundReferenceRole) {
         role === failedRole ? "FAIL" : "PASS",
       ),
     ),
+    allowlist,
   );
 }
 
@@ -93,9 +94,11 @@ function legacyManifest(): ExternalBackgroundReferenceManifestV1 {
 }
 
 test("v2 records exactly ten approved path-free background roles", () => {
+  const allowlist = generatedAllowlist(1);
   const manifest = acceptedManifest();
 
-  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest), true);
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, allowlist), true);
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, undefined), false);
   assert.deepEqual(Object.keys(manifest.references), EXTERNAL_BACKGROUND_REFERENCE_ROLES);
   assert.equal(Object.isFrozen(manifest), true);
   assert.equal(Object.isFrozen(manifest.references), true);
@@ -125,11 +128,15 @@ test("missing, duplicate, generic S10 and reused selection identities fail close
   );
 
   assert.throws(
-    () => finalizeExternalBackgroundReferenceManifest(references.slice(1)),
+    () => finalizeExternalBackgroundReferenceManifest(references.slice(1), allowlist),
     /required/u,
   );
   assert.throws(
-    () => finalizeExternalBackgroundReferenceManifest([...references.slice(0, -1), references[0]!]),
+    () =>
+      finalizeExternalBackgroundReferenceManifest(
+        [...references.slice(0, -1), references[0]!],
+        allowlist,
+      ),
     /Duplicate|Missing/u,
   );
   assert.throws(() =>
@@ -143,12 +150,15 @@ test("missing, duplicate, generic S10 and reused selection identities fail close
   );
   assert.throws(
     () =>
-      finalizeExternalBackgroundReferenceManifest([
-        references[0]!,
-        { ...references[1]!, contentSha256: references[0]!.contentSha256 },
-        ...references.slice(2),
-      ]),
-    /distinct content digests/u,
+      finalizeExternalBackgroundReferenceManifest(
+        [
+          references[0]!,
+          { ...references[1]!, contentSha256: references[0]!.contentSha256 },
+          ...references.slice(2),
+        ],
+        allowlist,
+      ),
+    /not authorized|distinct content digests/u,
   );
 });
 
@@ -187,6 +197,55 @@ test("owner-authorized role digests reject forbidden-main and cross-role relabel
       ),
     /not authorized for this exact role/u,
   );
+});
+
+test("finalization and accepted-state reads remain bound to the same owner allowlist", () => {
+  const allowlist = generatedAllowlist(1);
+  const manifest = acceptedManifest();
+  const forbiddenMainDigest = createHash("sha256")
+    .update("generated-forbidden-s10-main-direct-manifest")
+    .digest("hex");
+  const manipulated = {
+    ...manifest,
+    references: {
+      ...manifest.references,
+      "s10-01": { ...manifest.references["s10-01"], contentSha256: forbiddenMainDigest },
+    },
+  };
+
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, undefined), false);
+  assert.equal(readExternalBackgroundReferenceManifest(manifest).status, "UNVERIFIED_V2");
+  assert.throws(() =>
+    finalizeExternalBackgroundReferenceManifest(
+      Object.values(manifest.references),
+      undefined as never,
+    ),
+  );
+
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manipulated, allowlist), false);
+  assert.equal(readExternalBackgroundReferenceManifest(manipulated).status, "UNVERIFIED_V2");
+  assert.throws(
+    () => readExternalBackgroundReferenceManifest(manipulated, allowlist),
+    /not authorized for its exact role/u,
+  );
+  assert.throws(
+    () =>
+      finalizeExternalBackgroundReferenceManifest(Object.values(manipulated.references), allowlist),
+    /not authorized for its exact role/u,
+  );
+
+  const partial = { ...allowlist.approvedDigestsByRole } as Record<string, string>;
+  delete partial["s10-04"];
+  const partialPolicy = { ...allowlist, approvedDigestsByRole: partial };
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, partialPolicy), false);
+  assert.throws(() => readExternalBackgroundReferenceManifest(manifest, partialPolicy));
+
+  const extraPolicy = {
+    ...allowlist,
+    approvedDigestsByRole: { ...allowlist.approvedDigestsByRole, s10: "c".repeat(64) },
+  };
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, extraPolicy), false);
+  assert.throws(() => readExternalBackgroundReferenceManifest(manifest, extraPolicy));
 });
 
 test("digest allowlists require an exact getter-free one-to-one role mapping", () => {
@@ -243,67 +302,84 @@ test("v1 is readable but remains insufficient and its roles are never reinterpre
     "background_reference_2",
     "background_reference_3",
   ]);
-  assert.equal(isExternalBackgroundReferenceManifestAccepted(read.manifest), false);
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(read.manifest, undefined), false);
   assert.equal(Object.isFrozen(read.manifest), true);
   assert.equal(Object.isFrozen(read.manifest.references), true);
   assert.doesNotMatch(JSON.stringify(read), /"s01"|"s03"|"s10-01"/u);
 });
 
 test("a failed role keeps v2 readable but blocks acceptance", () => {
+  const allowlist = generatedAllowlist(1);
   const manifest = acceptedManifest("s04-05");
-  const read = readExternalBackgroundReferenceManifest(manifest);
+  const read = readExternalBackgroundReferenceManifest(manifest, allowlist);
 
   assert.equal(manifest.result, "FAIL");
   assert.equal(read.status, "FAILED_V2");
-  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest), false);
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(manifest, allowlist), false);
 });
 
 test("changed digest, size, handle or media metadata requires renewed confirmation", () => {
+  const allowlist = generatedAllowlist(1);
   const manifest = acceptedManifest();
   const original = generatedReceipt("s03", 2);
 
-  assert.equal(requiresExternalBackgroundReferenceConfirmation(manifest, "s03", original), false);
   assert.equal(
-    requiresExternalBackgroundReferenceConfirmation(manifest, "s03", {
-      ...original,
-      contentSha256: "a".repeat(64),
-    }),
+    requiresExternalBackgroundReferenceConfirmation(manifest, "s03", original, allowlist),
+    false,
+  );
+  assert.equal(
+    requiresExternalBackgroundReferenceConfirmation(
+      manifest,
+      "s03",
+      { ...original, contentSha256: "a".repeat(64) },
+      allowlist,
+    ),
     true,
   );
   assert.equal(
-    requiresExternalBackgroundReferenceConfirmation(manifest, "s03", {
-      ...original,
-      sizeBytes: original.sizeBytes + 1,
-    }),
+    requiresExternalBackgroundReferenceConfirmation(
+      manifest,
+      "s03",
+      { ...original, sizeBytes: original.sizeBytes + 1 },
+      allowlist,
+    ),
     true,
   );
   assert.equal(
-    requiresExternalBackgroundReferenceConfirmation(manifest, "s03", {
-      ...original,
-      opaqueHandle: "new-visible-selection",
-    }),
+    requiresExternalBackgroundReferenceConfirmation(
+      manifest,
+      "s03",
+      { ...original, opaqueHandle: "new-visible-selection" },
+      allowlist,
+    ),
     true,
   );
   assert.equal(
-    requiresExternalBackgroundReferenceConfirmation(manifest, "s03", {
-      ...original,
-      media: { ...original.media, frameCount: original.media.frameCount + 1 },
-    }),
+    requiresExternalBackgroundReferenceConfirmation(
+      manifest,
+      "s03",
+      { ...original, media: { ...original.media, frameCount: original.media.frameCount + 1 } },
+      allowlist,
+    ),
     true,
   );
 });
 
 test("unknown, symbol, hidden and accessor fields fail without invoking getters", () => {
+  const allowlist = generatedAllowlist(1);
   const manifest = acceptedManifest();
   assert.equal(
-    isExternalBackgroundReferenceManifestAccepted({ ...manifest, path: "/forbidden" }),
+    isExternalBackgroundReferenceManifestAccepted({ ...manifest, path: "/forbidden" }, allowlist),
     false,
   );
   assert.equal(
-    isExternalBackgroundReferenceManifestAccepted({
-      ...manifest,
-      references: { ...manifest.references, [Symbol("hidden")]: true },
-    }),
+    isExternalBackgroundReferenceManifestAccepted(
+      {
+        ...manifest,
+        references: { ...manifest.references, [Symbol("hidden")]: true },
+      },
+      allowlist,
+    ),
     false,
   );
 
@@ -316,7 +392,7 @@ test("unknown, symbol, hidden and accessor fields fail without invoking getters"
       return manifest.references;
     },
   });
-  assert.equal(isExternalBackgroundReferenceManifestAccepted(hostileRoot), false);
+  assert.equal(isExternalBackgroundReferenceManifestAccepted(hostileRoot, allowlist), false);
   assert.equal(getterCalls, 0);
 
   const hostileReference = { ...manifest.references.s01 } as Record<string, unknown>;
@@ -328,10 +404,13 @@ test("unknown, symbol, hidden and accessor fields fail without invoking getters"
     },
   });
   assert.equal(
-    isExternalBackgroundReferenceManifestAccepted({
-      ...manifest,
-      references: { ...manifest.references, s01: hostileReference },
-    }),
+    isExternalBackgroundReferenceManifestAccepted(
+      {
+        ...manifest,
+        references: { ...manifest.references, s01: hostileReference },
+      },
+      allowlist,
+    ),
     false,
   );
   assert.equal(getterCalls, 0);
@@ -339,13 +418,16 @@ test("unknown, symbol, hidden and accessor fields fail without invoking getters"
   const hiddenMedia = { ...manifest.references.s01.media } as Record<string, unknown>;
   Object.defineProperty(hiddenMedia, "path", { value: "/forbidden", enumerable: false });
   assert.equal(
-    isExternalBackgroundReferenceManifestAccepted({
-      ...manifest,
-      references: {
-        ...manifest.references,
-        s01: { ...manifest.references.s01, media: hiddenMedia },
+    isExternalBackgroundReferenceManifestAccepted(
+      {
+        ...manifest,
+        references: {
+          ...manifest.references,
+          s01: { ...manifest.references.s01, media: hiddenMedia },
+        },
       },
-    }),
+      allowlist,
+    ),
     false,
   );
 });
@@ -371,7 +453,7 @@ test("finalization owns mutable nested media even when caller freezes the outer 
       "PASS",
     ),
   );
-  const manifest = finalizeExternalBackgroundReferenceManifest([callerOwned, ...rest]);
+  const manifest = finalizeExternalBackgroundReferenceManifest([callerOwned, ...rest], allowlist);
   const width = manifest.references.s01.media.widthPx;
   callerMedia.widthPx += 100;
 
